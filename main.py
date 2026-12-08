@@ -1,4 +1,3 @@
-
 import asyncio
 import hashlib
 import html
@@ -29,6 +28,7 @@ DATABASE = Path(
 
 MAX_FEED_ENTRIES = 50
 MAX_IMAGE_SIZE = 8 * 1024 * 1024
+INITIAL_PUBLISH_LIMIT = 3
 
 FOOTER = "\n\n━━━━━━━━━━━━\n🔴 @Khabar_fori_2026"
 
@@ -82,6 +82,14 @@ CREATE TABLE IF NOT EXISTS published (
 db.execute("""
 CREATE TABLE IF NOT EXISTS feed_initialized (
     feed_name TEXT PRIMARY KEY
+)
+""")
+
+db.execute("""
+CREATE TABLE IF NOT EXISTS feed_backfill (
+    feed_name TEXT PRIMARY KEY,
+    started INTEGER NOT NULL DEFAULT 0,
+    done INTEGER NOT NULL DEFAULT 0
 )
 """)
 
@@ -450,10 +458,27 @@ async def read_feed(session, feed):
             )
         )
 
-        # First run: save old news without publishing
-        if not feed_is_initialized(name):
+        first_run = not feed_is_initialized(name)
 
-            for entry in entries:
+        backfill_state = db.execute(
+            """
+            SELECT started, done
+            FROM feed_backfill
+            WHERE feed_name = ?
+            """,
+            (name,),
+        ).fetchone()
+
+        # ------------------------------------------
+        # FIRST RUN: publish latest 3 news
+        # ------------------------------------------
+
+        if first_run:
+
+            entries_to_process = entries[-INITIAL_PUBLISH_LIMIT:]
+            older_entries = entries[:-INITIAL_PUBLISH_LIMIT]
+
+            for entry in older_entries:
 
                 old_title = clean_text(
                     entry.get("title", "")
@@ -468,17 +493,70 @@ async def read_feed(session, feed):
                     name,
                 )
 
-            mark_feed_initialized(name)
-
             log.info(
-                "Initial history saved for %s. Old news skipped.",
+                "First run for %s: latest %s items will be published.",
                 name,
+                len(entries_to_process),
             )
 
-            return
+        # ------------------------------------------
+        # OLD DATABASE: one-time backfill
+        # ------------------------------------------
 
-        # Later runs: publish new news
-        for entry in entries:
+        elif backfill_state is None:
+
+            entries_to_process = entries[-INITIAL_PUBLISH_LIMIT:]
+
+            for entry in entries_to_process:
+
+                old_title = clean_text(
+                    entry.get("title", "")
+                )
+
+                if not old_title:
+                    continue
+
+                db.execute(
+                    """
+                    DELETE FROM published
+                    WHERE fingerprint = ? AND source = ?
+                    """,
+                    (
+                        make_fingerprint(old_title),
+                        name,
+                    ),
+                )
+
+            db.execute(
+                """
+                INSERT INTO feed_backfill
+                (feed_name, started, done)
+                VALUES (?, 1, 0)
+                """,
+                (name,),
+            )
+
+            db.commit()
+
+            log.info(
+                "One-time backfill started for %s: latest %s items.",
+                name,
+                len(entries_to_process),
+            )
+
+        # ------------------------------------------
+        # NORMAL RUN OR BACKFILL RETRY
+        # ------------------------------------------
+
+        else:
+
+            entries_to_process = entries
+
+        # ------------------------------------------
+        # PUBLISH UNSEEN NEWS
+        # ------------------------------------------
+
+        for entry in entries_to_process:
 
             title = clean_text(
                 entry.get("title", "")
@@ -522,6 +600,45 @@ async def read_feed(session, feed):
                 )
 
                 await asyncio.sleep(2)
+
+        # ------------------------------------------
+        # MARK INITIALIZATION / BACKFILL COMPLETE
+        # ------------------------------------------
+
+        if first_run:
+
+            mark_feed_initialized(name)
+
+            db.execute(
+                """
+                INSERT OR REPLACE INTO feed_backfill
+                (feed_name, started, done)
+                VALUES (?, 1, 1)
+                """,
+                (name,),
+            )
+
+            db.commit()
+
+        elif backfill_state is None or (
+            backfill_state and not backfill_state[1]
+        ):
+
+            db.execute(
+                """
+                UPDATE feed_backfill
+                SET done = 1
+                WHERE feed_name = ?
+                """,
+                (name,),
+            )
+
+            db.commit()
+
+            log.info(
+                "One-time backfill completed for %s.",
+                name,
+            )
 
     except Exception:
 
@@ -615,4 +732,3 @@ if __name__ == "__main__":
     finally:
 
         db.close()
-        
