@@ -32,14 +32,28 @@ MAX_IMAGE_SIZE = 8 * 1024 * 1024
 
 FOOTER = "\n\n━━━━━━━━━━━━\n🔴 @Khabar_fori_2026"
 
+# ==================================================
+# NEWS SOURCES
+# ==================================================
 
-FEEDS = {
-    "BBC فارسی": "https://feeds.bbci.co.uk/persian/rss.xml",
-    "دویچه‌وله فارسی": "https://rss.dw.com/rdf/rss-per-all",
-    "Google News فارسی": "https://news.google.com/rss?hl=fa&gl=IR&ceid=IR:fa",
-}
-
+FEEDS = [
+    {
+        "name": "BBC فارسی",
+        "url": "https://feeds.bbci.co.uk/persian/rss.xml",
+    },
+    {
+        "name": "دویچه‌وله فارسی",
+        "url": "https://rss.dw.com/rdf/rss-per-all",
+    },
+    {
+        "name": "Google News فارسی",
+        "url": "https://news.google.com/rss?hl=fa&gl=IR&ceid=IR:fa",
+    },
 ]
+
+# ==================================================
+# LOGGING
+# ==================================================
 
 logging.basicConfig(
     level=logging.INFO,
@@ -92,6 +106,7 @@ def save_published(key, title, source):
         """,
         (key, title, source),
     )
+
     db.commit()
 
 
@@ -103,6 +118,7 @@ def mark_feed_initialized(name):
         """,
         (name,),
     )
+
     db.commit()
 
 
@@ -118,7 +134,7 @@ def feed_is_initialized(name):
 # ==================================================
 
 def clean_text(value):
-    value = html.unescape(value or "")
+    value = html.unescape(str(value or ""))
 
     value = re.sub(
         r"<(script|style).*?>.*?</\1>",
@@ -154,6 +170,7 @@ def make_fingerprint(title):
 # ==================================================
 
 def get_image(entry, feed_url):
+
     for item in entry.get("media_content", []):
         image_url = item.get("url")
 
@@ -169,7 +186,9 @@ def get_image(entry, feed_url):
     for item in entry.get("enclosures", []):
         image_url = item.get("href") or item.get("url")
 
-        if image_url and item.get("type", "").startswith("image/"):
+        content_type = item.get("type") or ""
+
+        if image_url and content_type.startswith("image/"):
             return urljoin(feed_url, image_url)
 
     for item in entry.get("content", []):
@@ -189,10 +208,17 @@ def get_image(entry, feed_url):
 # TELEGRAM API
 # ==================================================
 
-async def telegram_request(session, method, data=None, image=None):
+async def telegram_request(
+    session,
+    method,
+    data=None,
+    image=None,
+):
+
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
 
     if image is not None:
+
         form = aiohttp.FormData()
 
         for key, value in (data or {}).items():
@@ -205,15 +231,25 @@ async def telegram_request(session, method, data=None, image=None):
             content_type="image/jpeg",
         )
 
-        async with session.post(url, data=form) as response:
-            result = await response.json(content_type=None)
+        async with session.post(
+            url,
+            data=form,
+        ) as response:
+
+            result = await response.json(
+                content_type=None
+            )
 
     else:
+
         async with session.post(
             url,
             json=data or {},
         ) as response:
-            result = await response.json(content_type=None)
+
+            result = await response.json(
+                content_type=None
+            )
 
     if not result.get("ok"):
         raise RuntimeError(
@@ -224,13 +260,14 @@ async def telegram_request(session, method, data=None, image=None):
 
 
 async def send_text(session, text):
-    # Telegram text message limit: 4096 characters
+
     chunks = [
         text[i:i + 4000]
         for i in range(0, len(text), 4000)
     ]
 
     for chunk in chunks:
+
         await telegram_request(
             session,
             "sendMessage",
@@ -255,6 +292,7 @@ async def publish_news(
     image_url,
     source,
 ):
+
     title = clean_text(title)
     summary = clean_text(summary)
 
@@ -269,11 +307,13 @@ async def publish_news(
     message += "\n\nمنبع: " + source
     message += FOOTER
 
-    # Try to download the RSS image
     image_bytes = None
 
+    # Download image if available
     if image_url:
+
         try:
+
             timeout = aiohttp.ClientTimeout(total=25)
 
             async with session.get(
@@ -283,8 +323,10 @@ async def publish_news(
             ) as response:
 
                 if response.status == 200:
+
                     content_type = response.headers.get(
-                        "Content-Type", ""
+                        "Content-Type",
+                        "",
                     ).lower()
 
                     content_length = response.headers.get(
@@ -298,6 +340,7 @@ async def publish_news(
                         raise ValueError("Image too large")
 
                     if content_type.startswith("image/"):
+
                         content = await response.content.read(
                             MAX_IMAGE_SIZE + 1
                         )
@@ -306,15 +349,19 @@ async def publish_news(
                             image_bytes = content
 
         except Exception as error:
+
             log.warning(
                 "Image download failed: %s",
                 error,
             )
 
-    # Publish with image if available
+    # Publish photo
     if image_bytes:
+
         try:
+
             if len(message) <= 1024:
+
                 await telegram_request(
                     session,
                     "sendPhoto",
@@ -324,7 +371,9 @@ async def publish_news(
                     },
                     image=image_bytes,
                 )
+
             else:
+
                 await telegram_request(
                     session,
                     "sendPhoto",
@@ -339,6 +388,7 @@ async def publish_news(
             return True
 
         except Exception as error:
+
             log.warning(
                 "Photo publishing failed: %s",
                 error,
@@ -355,15 +405,18 @@ async def publish_news(
 # ==================================================
 
 async def read_feed(session, feed):
+
     name = feed["name"]
+    feed_url = feed["url"]
 
     log.info("Checking feed: %s", name)
 
     try:
+
         timeout = aiohttp.ClientTimeout(total=35)
 
         async with session.get(
-            feed["url"],
+            feed_url,
             timeout=timeout,
             allow_redirects=True,
         ) as response:
@@ -374,17 +427,34 @@ async def read_feed(session, feed):
         parsed = feedparser.parse(raw_data)
 
         if parsed.bozo and not parsed.entries:
-            log.warning("Invalid feed: %s", name)
+
+            log.warning(
+                "Invalid feed: %s",
+                name,
+            )
+
+            return
+
+        if not parsed.entries:
+
+            log.warning(
+                "No entries found in feed: %s",
+                name,
+            )
+
             return
 
         entries = list(
-            reversed(parsed.entries[:MAX_FEED_ENTRIES])
+            reversed(
+                parsed.entries[:MAX_FEED_ENTRIES]
+            )
         )
 
-        # First run: save existing news without publishing.
+        # First run: save old news without publishing
         if not feed_is_initialized(name):
 
             for entry in entries:
+
                 old_title = clean_text(
                     entry.get("title", "")
                 )
@@ -407,7 +477,7 @@ async def read_feed(session, feed):
 
             return
 
-        # Later runs: publish new news.
+        # Later runs: publish new news
         for entry in entries:
 
             title = clean_text(
@@ -426,7 +496,7 @@ async def read_feed(session, feed):
 
             image_url = get_image(
                 entry,
-                feed["url"],
+                feed_url,
             )
 
             success = await publish_news(
@@ -438,6 +508,7 @@ async def read_feed(session, feed):
             )
 
             if success:
+
                 save_published(
                     key,
                     title,
@@ -453,7 +524,11 @@ async def read_feed(session, feed):
                 await asyncio.sleep(2)
 
     except Exception:
-        log.exception("Feed error: %s", name)
+
+        log.exception(
+            "Feed error: %s",
+            name,
+        )
 
 
 # ==================================================
@@ -463,7 +538,9 @@ async def read_feed(session, feed):
 async def main():
 
     if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN is missing.")
+        raise RuntimeError(
+            "BOT_TOKEN is missing."
+        )
 
     timeout = aiohttp.ClientTimeout(total=45)
 
@@ -489,7 +566,7 @@ async def main():
             username,
         )
 
-        # Verify destination
+        # Verify destination channel
         await telegram_request(
             session,
             "getChat",
@@ -505,25 +582,37 @@ async def main():
 
         # Check all RSS sources
         for feed in FEEDS:
+
             await read_feed(
                 session,
                 feed,
             )
 
-        log.info("All RSS checks completed.")
+        log.info(
+            "All RSS checks completed."
+        )
 
+
+# ==================================================
+# START
+# ==================================================
 
 if __name__ == "__main__":
+
     try:
+
         asyncio.run(main())
 
     except KeyboardInterrupt:
+
         log.info("Bot stopped.")
 
     except Exception:
+
         log.exception("Fatal error")
         raise
 
     finally:
+
         db.close()
         
