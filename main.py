@@ -12,9 +12,12 @@ from urllib.parse import urljoin
 import aiohttp
 import feedparser
 
-# ---------------- SETTINGS ----------------
+# ==================================================
+# KHABAR FORI TELEGRAM NEWS BOT
+# ==================================================
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+
 CHANNEL = os.getenv(
     "DESTINATION_CHANNEL",
     "@Khabar_fori_2026"
@@ -24,9 +27,10 @@ DATABASE = Path(
     os.getenv("DATABASE_PATH", "data/news.sqlite3")
 )
 
-CHECK_INTERVAL = int(
-    os.getenv("CHECK_INTERVAL", "300")
-)
+MAX_FEED_ENTRIES = 50
+MAX_IMAGE_SIZE = 8 * 1024 * 1024
+
+FOOTER = "\n\n━━━━━━━━━━━━\n🔴 @Khabar_fori_2026"
 
 FEEDS = [
     {
@@ -43,20 +47,21 @@ FEEDS = [
     },
 ]
 
-FOOTER = "\n\n━━━━━━━━━━━━\n🔴 @Khabar_fori_2026"
-
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s",
 )
 
-log = logging.getLogger("khabar-fori")
+log = logging.getLogger("KhabarFori")
 
-# ---------------- DATABASE ----------------
+# ==================================================
+# DATABASE
+# ==================================================
 
 DATABASE.parent.mkdir(parents=True, exist_ok=True)
 
 db = sqlite3.connect(DATABASE)
+
 db.execute("""
 CREATE TABLE IF NOT EXISTS published (
     fingerprint TEXT PRIMARY KEY,
@@ -65,91 +70,135 @@ CREATE TABLE IF NOT EXISTS published (
     published_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 )
 """)
+
+db.execute("""
+CREATE TABLE IF NOT EXISTS feed_initialized (
+    feed_name TEXT PRIMARY KEY
+)
+""")
+
 db.commit()
 
 
-def is_published(fingerprint):
-    return db.execute(
-        "SELECT 1 FROM published WHERE fingerprint=?",
-        (fingerprint,),
-    ).fetchone() is not None
+def is_published(key):
+    result = db.execute(
+        "SELECT 1 FROM published WHERE fingerprint = ?",
+        (key,),
+    ).fetchone()
+
+    return result is not None
 
 
-def save_published(fingerprint, title, source):
+def save_published(key, title, source):
     db.execute(
         """
         INSERT OR IGNORE INTO published
         (fingerprint, title, source)
         VALUES (?, ?, ?)
         """,
-        (fingerprint, title, source),
+        (key, title, source),
     )
     db.commit()
 
 
-# ---------------- CLEAN TEXT ----------------
+def mark_feed_initialized(name):
+    db.execute(
+        """
+        INSERT OR IGNORE INTO feed_initialized (feed_name)
+        VALUES (?)
+        """,
+        (name,),
+    )
+    db.commit()
+
+
+def feed_is_initialized(name):
+    return db.execute(
+        "SELECT 1 FROM feed_initialized WHERE feed_name = ?",
+        (name,),
+    ).fetchone() is not None
+
+
+# ==================================================
+# TEXT CLEANUP
+# ==================================================
 
 def clean_text(value):
     value = html.unescape(value or "")
+
     value = re.sub(
         r"<(script|style).*?>.*?</\1>",
         " ",
         value,
         flags=re.I | re.S,
     )
+
     value = re.sub(r"<[^>]+>", " ", value)
+
     value = re.sub(
         r"https?://\S+|www\.\S+|t\.me/\S+",
         "",
         value,
         flags=re.I,
     )
+
     value = re.sub(r"\s+", " ", value)
+
     return value.strip()
 
 
-def fingerprint(title):
+def make_fingerprint(title):
     normalized = clean_text(title).lower()
+
     return hashlib.sha256(
         normalized.encode("utf-8")
     ).hexdigest()
 
 
-def get_image(entry):
+# ==================================================
+# IMAGE DETECTION
+# ==================================================
+
+def get_image(entry, feed_url):
     for item in entry.get("media_content", []):
-        url = item.get("url")
-        if url:
-            return url
+        image_url = item.get("url")
+
+        if image_url:
+            return urljoin(feed_url, image_url)
 
     for item in entry.get("media_thumbnail", []):
-        url = item.get("url")
-        if url:
-            return url
+        image_url = item.get("url")
+
+        if image_url:
+            return urljoin(feed_url, image_url)
 
     for item in entry.get("enclosures", []):
-        url = item.get("href") or item.get("url")
-        if url and item.get("type", "").startswith("image/"):
-            return url
+        image_url = item.get("href") or item.get("url")
 
-    content = entry.get("content", [])
-    for item in content:
+        if image_url and item.get("type", "").startswith("image/"):
+            return urljoin(feed_url, image_url)
+
+    for item in entry.get("content", []):
         match = re.search(
             r'<img[^>]+src=["\']([^"\']+)',
             item.get("value", ""),
             re.I,
         )
+
         if match:
-            return match.group(1)
+            return urljoin(feed_url, match.group(1))
 
     return None
 
 
-# ---------------- TELEGRAM API ----------------
+# ==================================================
+# TELEGRAM API
+# ==================================================
 
-async def telegram_request(session, method, data=None, files=None):
+async def telegram_request(session, method, data=None, image=None):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
 
-    if files:
+    if image is not None:
         form = aiohttp.FormData()
 
         for key, value in (data or {}).items():
@@ -157,13 +206,14 @@ async def telegram_request(session, method, data=None, files=None):
 
         form.add_field(
             "photo",
-            files,
+            image,
             filename="news.jpg",
             content_type="image/jpeg",
         )
 
         async with session.post(url, data=form) as response:
             result = await response.json(content_type=None)
+
     else:
         async with session.post(
             url,
@@ -179,25 +229,54 @@ async def telegram_request(session, method, data=None, files=None):
     return result
 
 
-async def publish_news(session, title, summary, image_url, source):
-    text = clean_text(title)
+async def send_text(session, text):
+    # Telegram text message limit: 4096 characters
+    chunks = [
+        text[i:i + 4000]
+        for i in range(0, len(text), 4000)
+    ]
 
-    if summary:
-        description = clean_text(summary)
+    for chunk in chunks:
+        await telegram_request(
+            session,
+            "sendMessage",
+            {
+                "chat_id": CHANNEL,
+                "text": chunk,
+                "link_preview_options": {
+                    "is_disabled": True
+                },
+            },
+        )
 
-        if description and description.lower() != text.lower():
-            text += "\n\n" + description
 
-    if not text:
+# ==================================================
+# PUBLISH NEWS
+# ==================================================
+
+async def publish_news(
+    session,
+    title,
+    summary,
+    image_url,
+    source,
+):
+    title = clean_text(title)
+    summary = clean_text(summary)
+
+    if not title:
         return False
 
-    # انتساب منبع حفظ می‌شود؛ لینک خام منبع منتشر نمی‌شود.
-    message = (
-        text
-        + "\n\nمنبع: "
-        + source
-        + FOOTER
-    )
+    message = title
+
+    if summary and summary.lower() != title.lower():
+        message += "\n\n" + summary
+
+    message += "\n\nمنبع: " + source
+    message += FOOTER
+
+    # Try to download the RSS image
+    image_bytes = None
 
     if image_url:
         try:
@@ -210,68 +289,84 @@ async def publish_news(session, title, summary, image_url, source):
             ) as response:
 
                 if response.status == 200:
-                    image_bytes = await response.read()
+                    content_type = response.headers.get(
+                        "Content-Type", ""
+                    ).lower()
+
+                    content_length = response.headers.get(
+                        "Content-Length"
+                    )
 
                     if (
-                        len(image_bytes) <= 8 * 1024 * 1024
-                        and response.headers.get(
-                            "Content-Type", ""
-                        ).startswith("image/")
+                        content_length
+                        and int(content_length) > MAX_IMAGE_SIZE
                     ):
-                        caption = message[:1024]
+                        raise ValueError("Image too large")
 
-                        await telegram_request(
-                            session,
-                            "sendPhoto",
-                            {
-                                "chat_id": CHANNEL,
-                                "caption": caption,
-                            },
-                            image_bytes,
+                    if content_type.startswith("image/"):
+                        content = await response.content.read(
+                            MAX_IMAGE_SIZE + 1
                         )
 
-                        if len(message) > 1024:
-                            await telegram_request(
-                                session,
-                                "sendMessage",
-                                {
-                                    "chat_id": CHANNEL,
-                                    "text": message[1024:],
-                                    "link_preview_options": {
-                                        "is_disabled": True
-                                    },
-                                },
-                            )
-
-                        return True
+                        if len(content) <= MAX_IMAGE_SIZE:
+                            image_bytes = content
 
         except Exception as error:
-            log.warning("Image unavailable: %s", error)
+            log.warning(
+                "Image download failed: %s",
+                error,
+            )
 
-    # اگر تصویر قابل دریافت نبود، متن منتشر می‌شود.
-    for start in range(0, len(message), 4000):
-        await telegram_request(
-            session,
-            "sendMessage",
-            {
-                "chat_id": CHANNEL,
-                "text": message[start:start + 4000],
-                "link_preview_options": {
-                    "is_disabled": True
-                },
-            },
-        )
+    # Publish with image if available
+    if image_bytes:
+        try:
+            if len(message) <= 1024:
+                await telegram_request(
+                    session,
+                    "sendPhoto",
+                    {
+                        "chat_id": CHANNEL,
+                        "caption": message,
+                    },
+                    image=image_bytes,
+                )
+            else:
+                await telegram_request(
+                    session,
+                    "sendPhoto",
+                    {
+                        "chat_id": CHANNEL,
+                    },
+                    image=image_bytes,
+                )
+
+                await send_text(session, message)
+
+            return True
+
+        except Exception as error:
+            log.warning(
+                "Photo publishing failed: %s",
+                error,
+            )
+
+    # Text-only fallback
+    await send_text(session, message)
 
     return True
 
 
-# ---------------- RSS READER ----------------
+# ==================================================
+# RSS READER
+# ==================================================
 
 async def read_feed(session, feed):
-    log.info("Checking: %s", feed["name"])
+    name = feed["name"]
+
+    log.info("Checking feed: %s", name)
 
     try:
-        timeout = aiohttp.ClientTimeout(total=30)
+        timeout = aiohttp.ClientTimeout(total=35)
 
         async with session.get(
             feed["url"],
@@ -280,113 +375,161 @@ async def read_feed(session, feed):
         ) as response:
 
             response.raise_for_status()
-            raw_feed = await response.read()
+            raw_data = await response.read()
 
-        parsed = feedparser.parse(raw_feed)
+        parsed = feedparser.parse(raw_data)
 
         if parsed.bozo and not parsed.entries:
-            log.warning(
-                "Invalid RSS feed: %s",
-                feed["name"],
-            )
+            log.warning("Invalid feed: %s", name)
             return
 
-        # از قدیمی به جدید منتشر می‌کنیم.
-        for entry in reversed(parsed.entries[:30]):
-            title = clean_text(entry.get("title", ""))
+        entries = list(
+            reversed(parsed.entries[:MAX_FEED_ENTRIES])
+        )
+
+        # First run: save existing news without publishing.
+        if not feed_is_initialized(name):
+
+            for entry in entries:
+                old_title = clean_text(
+                    entry.get("title", "")
+                )
+
+                if not old_title:
+                    continue
+
+                save_published(
+                    make_fingerprint(old_title),
+                    old_title,
+                    name,
+                )
+
+            mark_feed_initialized(name)
+
+            log.info(
+                "Initial history saved for %s. Old news skipped.",
+                name,
+            )
+
+            return
+
+        # Later runs: publish new news.
+        for entry in entries:
+
+            title = clean_text(
+                entry.get("title", "")
+            )
 
             if not title:
                 continue
 
-            key = fingerprint(title)
+            key = make_fingerprint(title)
 
             if is_published(key):
                 continue
 
             summary = entry.get("summary", "")
-            image_url = get_image(entry)
+
+            image_url = get_image(
+                entry,
+                feed["url"],
+            )
 
             success = await publish_news(
                 session,
                 title,
                 summary,
                 image_url,
-                feed["name"],
+                name,
             )
 
             if success:
                 save_published(
                     key,
                     title,
-                    feed["name"],
+                    name,
                 )
 
                 log.info(
-                    "Published: %s",
-                    title[:100],
+                    "Published from %s: %s",
+                    name,
+                    title[:120],
                 )
 
-                # جلوگیری از ارسال سریع و پشت‌سرهم
                 await asyncio.sleep(2)
 
     except Exception:
-        log.exception(
-            "Feed failed: %s",
-            feed["name"],
-        )
+        log.exception("Feed error: %s", name)
 
 
-# ---------------- MAIN ----------------
+# ==================================================
+# MAIN
+# ==================================================
 
 async def main():
-    if not BOT_TOKEN:
-        raise RuntimeError(
-            "BOT_TOKEN is missing."
-        )
 
-    timeout = aiohttp.ClientTimeout(total=40)
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN is missing.")
+
+    timeout = aiohttp.ClientTimeout(total=45)
+
+    headers = {
+        "User-Agent": "KhabarForiNewsBot/1.0"
+    }
 
     async with aiohttp.ClientSession(
         timeout=timeout,
-        headers={
-            "User-Agent": "KhabarForiNewsBot/1.0"
-        },
+        headers=headers,
     ) as session:
 
-        # بررسی اولیه ربات و دسترسی کانال
-        me = await telegram_request(
+        # Verify bot
+        result = await telegram_request(
             session,
             "getMe",
         )
 
+        username = result["result"]["username"]
+
         log.info(
-            "Bot connected: @%s",
-            me["result"]["username"],
+            "Connected to Telegram bot: @%s",
+            username,
         )
 
+        # Verify destination
         await telegram_request(
             session,
             "getChat",
-            {"chat_id": CHANNEL},
+            {
+                "chat_id": CHANNEL
+            },
         )
 
-        log.info("Destination channel verified.")
+        log.info(
+            "Destination channel verified: %s",
+            CHANNEL,
+        )
 
-        while True:
-            for feed in FEEDS:
-                await read_feed(session, feed)
-
-            log.info(
-                "Next RSS check in %s seconds.",
-                CHECK_INTERVAL,
+        # Check all RSS sources
+        for feed in FEEDS:
+            await read_feed(
+                session,
+                feed,
             )
 
-            await asyncio.sleep(CHECK_INTERVAL)
+        log.info("All RSS checks completed.")
 
 
 if __name__ == "__main__":
     try:
         asyncio.run(main())
+
     except KeyboardInterrupt:
         log.info("Bot stopped.")
-            
+
+    except Exception:
+        log.exception("Fatal error")
+        raise
+
+    finally:
+        db.close()
+        
