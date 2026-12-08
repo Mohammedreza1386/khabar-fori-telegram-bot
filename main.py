@@ -32,19 +32,13 @@ MAX_IMAGE_SIZE = 8 * 1024 * 1024
 
 FOOTER = "\n\n━━━━━━━━━━━━\n🔴 @Khabar_fori_2026"
 
-FEEDS = [
-    {
-        "name": "BBC فارسی",
-        "url": "https://feeds.bbci.co.uk/persian/rss.xml",
-    },
-    {
-        "name": "دویچه‌وله فارسی",
-        "https://rss.dw.com/rdf/rss-per-all"
-    },
-    {
-        "name": "Google News فارسی",
-        "url": "https://news.google.com/rss?hl=fa&gl=IR&ceid=IR:fa",
-    },
+
+FEEDS = {
+    "BBC فارسی": "https://feeds.bbci.co.uk/persian/rss.xml",
+    "دویچه‌وله فارسی": "https://rss.dw.com/rdf/rss-per-all",
+    "Google News فارسی": "https://news.google.com/rss?hl=fa&gl=IR&ceid=IR:fa",
+}
+
 ]
 
 logging.basicConfig(
