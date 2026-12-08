@@ -1,6 +1,5 @@
 
-name: Khabar Fori Telegram Publisher
-
+name: Telegram Bot Test
 on:
   schedule:
     - cron: "*/5 * * * *"
