@@ -165,6 +165,12 @@ def clean_text(value):
     return value.strip()
 
 
+def has_persian_text(value):
+    return bool(
+        re.search(r"[آ-ی]", str(value or ""))
+    )
+
+
 def make_fingerprint(title):
     normalized = clean_text(title).lower()
 
@@ -306,6 +312,18 @@ async def publish_news(
 
     if not title:
         return False
+
+    # Never publish a non-Persian title
+    if not has_persian_text(title):
+        log.info(
+            "Rejected non-Persian title: %s",
+            title[:120],
+        )
+        return False
+
+    # Remove summaries without Persian text
+    if not has_persian_text(summary):
+        summary = ""
 
     message = title
 
@@ -570,7 +588,30 @@ async def read_feed(session, feed):
             if is_published(key):
                 continue
 
-            summary = entry.get("summary", "")
+            # Skip English or other non-Persian titles
+            if not has_persian_text(title):
+
+                log.info(
+                    "Skipped non-Persian news from %s: %s",
+                    name,
+                    title[:120],
+                )
+
+                save_published(
+                    key,
+                    title,
+                    name,
+                )
+
+                continue
+
+            summary = clean_text(
+                entry.get("summary", "")
+            )
+
+            # Remove English-only summaries
+            if not has_persian_text(summary):
+                summary = ""
 
             image_url = get_image(
                 entry,
