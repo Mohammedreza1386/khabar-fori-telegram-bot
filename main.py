@@ -17,13 +17,18 @@ import feedparser
 # ==================================================
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-CHANNEL = os.getenv("DESTINATION_CHANNEL", "@Khabar_fori_2026").strip()
-DATABASE = Path(os.getenv("DATABASE_PATH", "data/news.sqlite3"))
+CHANNEL = os.getenv(
+    "DESTINATION_CHANNEL",
+    "@Khabar_fori_2026"
+).strip()
+
+DATABASE = Path(
+    os.getenv("DATABASE_PATH", "data/news.sqlite3")
+)
 
 MAX_FEED_ENTRIES = 80
 MAX_IMAGE_SIZE = 8 * 1024 * 1024
 INITIAL_PUBLISH_LIMIT = 4
-REQUEST_TIMEOUT = 35
 
 FOOTER = "\n\n━━━━━━━━━━━━\n🔴 @Khabar_fori_2026"
 
@@ -45,23 +50,23 @@ FEEDS = [
         "url": "https://www.radiofarda.com/api/z-pqpiev-qpp",
     },
     {
-        "name": "گوگل نیوز - ایران",
+        "name": "گوگل نیوز ایران",
         "url": "https://news.google.com/rss/search?q=%D8%A7%DB%8C%D8%B1%D8%A7%D9%86&hl=fa&gl=IR&ceid=IR:fa",
     },
     {
-        "name": "گوگل نیوز - جهان",
+        "name": "گوگل نیوز جهان",
         "url": "https://news.google.com/rss/search?q=%D8%AC%D9%87%D8%A7%D9%86&hl=fa&gl=IR&ceid=IR:fa",
     },
     {
-        "name": "گوگل نیوز - اقتصاد",
+        "name": "گوگل نیوز اقتصاد",
         "url": "https://news.google.com/rss/search?q=%D8%A7%D9%82%D8%AA%D8%B5%D8%A7%D8%AF&hl=fa&gl=IR&ceid=IR:fa",
     },
     {
-        "name": "گوگل نیوز - ورزش",
+        "name": "گوگل نیوز ورزش",
         "url": "https://news.google.com/rss/search?q=%D9%88%D8%B1%D8%B2%D8%B4&hl=fa&gl=IR&ceid=IR:fa",
     },
     {
-        "name": "گوگل نیوز - فناوری",
+        "name": "گوگل نیوز فناوری",
         "url": "https://news.google.com/rss/search?q=%D9%81%D9%86%D8%A7%D9%88%D8%B1%DB%8C&hl=fa&gl=IR&ceid=IR:fa",
     },
 ]
@@ -82,6 +87,7 @@ log = logging.getLogger("KhabarFori")
 # ==================================================
 
 DATABASE.parent.mkdir(parents=True, exist_ok=True)
+
 db = sqlite3.connect(DATABASE)
 
 db.execute("""
@@ -140,6 +146,37 @@ def mark_feed_initialized(name):
 # TEXT CLEANUP
 # ==================================================
 
+SOURCE_NAMES = [
+    "BBC Persian",
+    "BBC News",
+    "BBC فارسی",
+    "بی‌بی‌سی فارسی",
+    "بی بی سی فارسی",
+    "دویچه وله",
+    "Deutsche Welle",
+    "DW News",
+    "DW فارسی",
+    "Reuters",
+    "رویترز",
+    "CNN",
+    "الجزیره",
+    "Radio Farda",
+    "رادیو فردا",
+    "Associated Press",
+    "AP News",
+    "The Guardian",
+    "New York Times",
+    "Google News",
+    "گوگل نیوز",
+    "خبرگزاری مهر",
+    "ایرنا",
+    "ایسنا",
+    "خبرآنلاین",
+    "تابناک",
+    "عصر ایران",
+]
+
+
 def clean_text(value):
     value = html.unescape(str(value or ""))
 
@@ -160,11 +197,52 @@ def clean_text(value):
     )
 
     value = re.sub(r"\s+", " ", value)
+
     return value.strip()
 
 
-def has_persian_text(value):
-    return bool(re.search(r"[آ-ی]", str(value or "")))
+def remove_source_names(text, feed_name=""):
+    text = clean_text(text)
+
+    names = SOURCE_NAMES.copy()
+
+    if feed_name:
+        names.append(feed_name)
+
+    for name in names:
+        if not name:
+            continue
+
+        text = re.sub(
+            re.escape(name),
+            "",
+            text,
+            flags=re.IGNORECASE,
+        )
+
+    # Remove explicit source attribution.
+    text = re.sub(
+        r"(منبع خبر|منبع|Source|Via)\s*[:：]\s*[^.!؟\n،]*",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+    # Remove remaining URLs.
+    text = re.sub(
+        r"https?://\S+|www\.\S+",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+    text = re.sub(r"\s+", " ", text)
+
+    return text.strip(" -|،؛:.")
+
+
+def has_persian_text(text):
+    return bool(re.search(r"[آ-ی]", str(text or "")))
 
 
 def make_fingerprint(title):
@@ -177,26 +255,110 @@ def make_fingerprint(title):
 
 
 # ==================================================
+# AUTOMATIC PERSIAN TRANSLATION
+# ==================================================
+
+async def translate_to_persian(session, text, feed_name=""):
+
+    text = remove_source_names(text, feed_name)
+
+    if not text:
+        return ""
+
+    persian_count = len(
+        re.findall(r"[آ-ی]", text)
+    )
+
+    latin_count = len(
+        re.findall(r"[A-Za-z]", text)
+    )
+
+    # Do not unnecessarily translate Persian text.
+    needs_translation = (
+        persian_count == 0
+        or latin_count >= max(5, persian_count * 0.20)
+    )
+
+    if not needs_translation:
+        return text
+
+    url = "https://translate.googleapis.com/translate_a/single"
+
+    params = {
+        "client": "gtx",
+        "sl": "auto",
+        "tl": "fa",
+        "dt": "t",
+        "q": text[:4500],
+    }
+
+    try:
+        timeout = aiohttp.ClientTimeout(total=25)
+
+        async with session.get(
+            url,
+            params=params,
+            timeout=timeout,
+        ) as response:
+
+            response.raise_for_status()
+
+            data = await response.json(
+                content_type=None
+            )
+
+        translated = "".join(
+            part[0]
+            for part in data[0]
+            if part and part[0]
+        )
+
+        translated = remove_source_names(
+            translated,
+            feed_name,
+        )
+
+        if not translated or not has_persian_text(translated):
+            log.warning(
+                "Translation did not produce Persian text."
+            )
+            return ""
+
+        # Reject if the result still looks predominantly English.
+        translated_persian = len(
+            re.findall(r"[آ-ی]", translated)
+        )
+
+        translated_latin = len(
+            re.findall(r"[A-Za-z]", translated)
+        )
+
+        if translated_latin > translated_persian:
+            log.warning(
+                "Translation rejected because too much English remains."
+            )
+            return ""
+
+        return translated
+
+    except Exception:
+        log.exception("Translation service failed.")
+        return ""
+
+
+# ==================================================
 # ENTRY ORDER
 # ==================================================
 
-def entry_timestamp(entry):
-    try:
-        return entry.published_parsed
-    except Exception:
-        return None
-
-
 def newest_first(entries):
+
     entries = list(entries)
 
-    # RSS sources usually provide newest first.
-    # Sort by publication date when available.
     try:
         entries.sort(
-            key=lambda item: (
-                entry_timestamp(item) is not None,
-                entry_timestamp(item) or (1970, 1, 1, 0, 0, 0, 0, 0, 0),
+            key=lambda entry: (
+                entry.get("published_parsed") is not None,
+                tuple(entry.get("published_parsed") or ()),
             ),
             reverse=True,
         )
@@ -214,11 +376,13 @@ def get_image(entry, feed_url):
 
     for item in entry.get("media_content", []):
         image_url = item.get("url")
+
         if image_url:
             return urljoin(feed_url, image_url)
 
     for item in entry.get("media_thumbnail", []):
         image_url = item.get("url")
+
         if image_url:
             return urljoin(feed_url, image_url)
 
@@ -246,11 +410,20 @@ def get_image(entry, feed_url):
 # TELEGRAM API
 # ==================================================
 
-async def telegram_request(session, method, data=None, image=None):
+async def telegram_request(
+    session,
+    method,
+    data=None,
+    image=None,
+):
 
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
+    url = (
+        f"https://api.telegram.org/bot"
+        f"{BOT_TOKEN}/{method}"
+    )
 
     if image is not None:
+
         form = aiohttp.FormData()
 
         for key, value in (data or {}).items():
@@ -263,15 +436,30 @@ async def telegram_request(session, method, data=None, image=None):
             content_type="image/jpeg",
         )
 
-        async with session.post(url, data=form) as response:
-            result = await response.json(content_type=None)
+        async with session.post(
+            url,
+            data=form,
+        ) as response:
+
+            result = await response.json(
+                content_type=None
+            )
 
     else:
-        async with session.post(url, json=data or {}) as response:
-            result = await response.json(content_type=None)
+
+        async with session.post(
+            url,
+            json=data or {},
+        ) as response:
+
+            result = await response.json(
+                content_type=None
+            )
 
     if not result.get("ok"):
-        raise RuntimeError(f"Telegram API error: {result}")
+        raise RuntimeError(
+            f"Telegram API error: {result}"
+        )
 
     return result
 
@@ -284,6 +472,7 @@ async def send_text(session, message):
     ]
 
     for chunk in chunks:
+
         await telegram_request(
             session,
             "sendMessage",
@@ -301,28 +490,60 @@ async def send_text(session, message):
 # PUBLISH NEWS
 # ==================================================
 
-async def publish_news(session, title, summary, image_url):
+async def publish_news(
+    session,
+    title,
+    summary,
+    image_url,
+    feed_name,
+):
 
-    title = clean_text(title)
-    summary = clean_text(summary)
+    # Translate title and summary separately.
+    title = await translate_to_persian(
+        session,
+        title,
+        feed_name,
+    )
 
     if not title or not has_persian_text(title):
+        log.warning(
+            "News rejected: title could not be translated."
+        )
         return False
 
-    if not has_persian_text(summary):
-        summary = ""
+    summary = await translate_to_persian(
+        session,
+        summary,
+        feed_name,
+    )
 
-    # No source name or source link in the Telegram post.
+    title = remove_source_names(title, feed_name)
+    summary = remove_source_names(summary, feed_name)
+
+    if not title:
+        return False
+
     message = title
 
     if summary and summary.lower() != title.lower():
         message += "\n\n" + summary
 
+    # Final source and URL cleanup.
+    message = remove_source_names(
+        message,
+        feed_name,
+    )
+
+    if not has_persian_text(message):
+        return False
+
+    # Our channel footer only.
     message += FOOTER
 
     image_bytes = None
 
     if image_url:
+
         try:
             timeout = aiohttp.ClientTimeout(total=25)
 
@@ -333,11 +554,14 @@ async def publish_news(session, title, summary, image_url):
             ) as response:
 
                 if response.status == 200:
+
                     content_type = response.headers.get(
-                        "Content-Type", ""
+                        "Content-Type",
+                        "",
                     ).lower()
 
                     if content_type.startswith("image/"):
+
                         content = await response.content.read(
                             MAX_IMAGE_SIZE + 1
                         )
@@ -346,11 +570,17 @@ async def publish_news(session, title, summary, image_url):
                             image_bytes = content
 
         except Exception as error:
-            log.warning("Image download failed: %s", error)
+            log.warning(
+                "Image download failed: %s",
+                error,
+            )
 
     if image_bytes:
+
         try:
+
             if len(message) <= 1024:
+
                 await telegram_request(
                     session,
                     "sendPhoto",
@@ -360,24 +590,37 @@ async def publish_news(session, title, summary, image_url):
                     },
                     image=image_bytes,
                 )
+
             else:
+
                 await telegram_request(
                     session,
                     "sendPhoto",
-                    {"chat_id": CHANNEL},
+                    {
+                        "chat_id": CHANNEL,
+                    },
                     image=image_bytes,
                 )
-                await send_text(session, message)
+
+                await send_text(
+                    session,
+                    message,
+                )
 
             return True
 
         except Exception as error:
+
             log.warning(
                 "Photo publishing failed; trying text: %s",
                 error,
             )
 
-    await send_text(session, message)
+    await send_text(
+        session,
+        message,
+    )
+
     return True
 
 
@@ -390,10 +633,14 @@ async def read_feed(session, feed):
     name = feed["name"]
     feed_url = feed["url"]
 
-    log.info("Checking feed: %s", name)
+    log.info(
+        "Checking feed: %s",
+        name,
+    )
 
     try:
-        timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)
+
+        timeout = aiohttp.ClientTimeout(total=35)
 
         async with session.get(
             feed_url,
@@ -408,12 +655,18 @@ async def read_feed(session, feed):
             )
 
             response.raise_for_status()
+
             raw_data = await response.read()
 
         parsed = feedparser.parse(raw_data)
 
         if not parsed.entries:
-            log.warning("No entries found in feed: %s", name)
+
+            log.warning(
+                "No entries found in feed: %s",
+                name,
+            )
+
             return
 
         entries = newest_first(
@@ -429,14 +682,20 @@ async def read_feed(session, feed):
         first_run = not feed_is_initialized(name)
 
         if first_run:
-            entries_to_process = entries[:INITIAL_PUBLISH_LIMIT]
 
+            entries_to_process = entries[
+                :INITIAL_PUBLISH_LIMIT
+            ]
+
+            # Mark older entries as already seen.
             for old_entry in entries[INITIAL_PUBLISH_LIMIT:]:
+
                 old_title = clean_text(
                     old_entry.get("title", "")
                 )
 
                 if old_title:
+
                     save_published(
                         make_fingerprint(old_title),
                         old_title,
@@ -448,76 +707,93 @@ async def read_feed(session, feed):
                 name,
                 len(entries_to_process),
             )
+
         else:
+
             entries_to_process = entries
 
         published_count = 0
         duplicate_count = 0
-        rejected_count = 0
+        failed_count = 0
 
         for entry in entries_to_process:
 
-            title = clean_text(entry.get("title", ""))
+            original_title = clean_text(
+                entry.get("title", "")
+            )
 
-            if not title:
+            if not original_title:
                 continue
 
-            key = make_fingerprint(title)
+            key = make_fingerprint(
+                original_title
+            )
 
             if is_published(key):
                 duplicate_count += 1
                 continue
 
-            if not has_persian_text(title):
-                log.info(
-                    "Skipped non-Persian title from %s: %s",
-                    name,
-                    title[:120],
-                )
+            original_summary = clean_text(
+                entry.get("summary", "")
+            )
 
-                save_published(key, title, name)
-                rejected_count += 1
-                continue
-
-            summary = clean_text(entry.get("summary", ""))
-
-            if not has_persian_text(summary):
-                summary = ""
-
-            image_url = get_image(entry, feed_url)
+            image_url = get_image(
+                entry,
+                feed_url,
+            )
 
             success = await publish_news(
                 session,
-                title,
-                summary,
+                original_title,
+                original_summary,
                 image_url,
+                name,
             )
 
             if success:
-                save_published(key, title, name)
+
+                save_published(
+                    key,
+                    original_title,
+                    name,
+                )
+
                 published_count += 1
 
                 log.info(
-                    "Published from %s: %s",
-                    name,
-                    title[:120],
+                    "Published Persian news: %s",
+                    original_title[:120],
                 )
 
                 await asyncio.sleep(2)
+
+            else:
+
+                failed_count += 1
+
+                log.warning(
+                    "News not published; it will be retried: %s",
+                    original_title[:120],
+                )
 
         if first_run:
             mark_feed_initialized(name)
 
         log.info(
-            "Feed summary | %s | published=%s | duplicates=%s | rejected=%s",
+            "Feed summary | %s | published=%s | duplicates=%s | failed=%s",
             name,
             published_count,
             duplicate_count,
-            rejected_count,
+            failed_count,
         )
 
     except Exception as error:
-        log.exception("Feed error for %s: %s", name, error)
+
+        log.exception(
+            "Feed error for %s: %s",
+            name,
+            error,
+        )
 
 
 # ==================================================
@@ -527,13 +803,19 @@ async def read_feed(session, feed):
 async def main():
 
     if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN is missing.")
+        raise RuntimeError(
+            "BOT_TOKEN is missing."
+        )
 
     timeout = aiohttp.ClientTimeout(total=50)
 
     headers = {
-        "User-Agent": "KhabarForiNewsBot/2.0",
-        "Accept": "application/rss+xml, application/xml, text/xml, */*",
+        "User-Agent": "KhabarForiNewsBot/3.0",
+        "Accept": (
+            "application/rss+xml, "
+            "application/xml, "
+            "text/xml, */*"
+        ),
     }
 
     async with aiohttp.ClientSession(
@@ -556,7 +838,9 @@ async def main():
         await telegram_request(
             session,
             "getChat",
-            {"chat_id": CHANNEL},
+            {
+                "chat_id": CHANNEL,
+            },
         )
 
         log.info(
@@ -565,9 +849,15 @@ async def main():
         )
 
         for feed in FEEDS:
-            await read_feed(session, feed)
 
-        log.info("All RSS checks completed.")
+            await read_feed(
+                session,
+                feed,
+            )
+
+        log.info(
+            "All RSS checks completed."
+        )
 
 
 # ==================================================
@@ -577,15 +867,22 @@ async def main():
 if __name__ == "__main__":
 
     try:
+
         asyncio.run(main())
 
     except KeyboardInterrupt:
+
         log.info("Bot stopped.")
 
     except Exception:
-        log.exception("Fatal error")
+
+        log.exception(
+            "Fatal error"
+        )
+
         raise
 
     finally:
+
         db.close()
-        
+    
