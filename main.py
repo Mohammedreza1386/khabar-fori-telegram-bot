@@ -39,7 +39,7 @@ FEEDS = [
     },
     {
         "name": "دویچه‌وله فارسی",
-        "url": "https://rss.dw.com/xml/rss-fa-all",
+        "https://rss.dw.com/rdf/rss-per-all"
     },
     {
         "name": "Google News فارسی",
