@@ -1,4 +1,3 @@
-
 import asyncio
 import hashlib
 import html
@@ -28,6 +27,7 @@ DATABASE = Path(
 
 MAX_FEED_ENTRIES = 80
 MAX_IMAGE_SIZE = 8 * 1024 * 1024
+MAX_VIDEO_SIZE = 49 * 1024 * 1024
 INITIAL_PUBLISH_LIMIT = 4
 
 FOOTER = "\n\n━━━━━━━━━━━━\n🔴 @Khabar_fori_2026"
@@ -220,7 +220,6 @@ def remove_source_names(text, feed_name=""):
             flags=re.IGNORECASE,
         )
 
-    # Remove explicit source attribution.
     text = re.sub(
         r"(منبع خبر|منبع|Source|Via)\s*[:：]\s*[^.!؟\n،]*",
         "",
@@ -228,7 +227,6 @@ def remove_source_names(text, feed_name=""):
         flags=re.IGNORECASE,
     )
 
-    # Remove remaining URLs.
     text = re.sub(
         r"https?://\S+|www\.\S+",
         "",
@@ -273,7 +271,6 @@ async def translate_to_persian(session, text, feed_name=""):
         re.findall(r"[A-Za-z]", text)
     )
 
-    # Do not unnecessarily translate Persian text.
     needs_translation = (
         persian_count == 0
         or latin_count >= max(5, persian_count * 0.20)
@@ -324,7 +321,6 @@ async def translate_to_persian(session, text, feed_name=""):
             )
             return ""
 
-        # Reject if the result still looks predominantly English.
         translated_persian = len(
             re.findall(r"[آ-ی]", translated)
         )
@@ -407,6 +403,65 @@ def get_image(entry, feed_url):
 
 
 # ==================================================
+# VIDEO DETECTION
+# ==================================================
+
+def get_video(entry, feed_url):
+    """Find a direct video file URL advertised by an RSS entry."""
+    candidates = []
+
+    for item in entry.get("media_content", []):
+        media_url = item.get("url")
+        media_type = (item.get("type") or "").lower()
+
+        if media_url and media_type.startswith("video/"):
+            candidates.append(media_url)
+
+    for item in entry.get("enclosures", []):
+        media_url = item.get("href") or item.get("url")
+        media_type = (item.get("type") or "").lower()
+
+        if media_url and media_type.startswith("video/"):
+            candidates.append(media_url)
+
+    for item in entry.get("links", []):
+        media_url = item.get("href")
+        media_type = (item.get("type") or "").lower()
+
+        if media_url and media_type.startswith("video/"):
+            candidates.append(media_url)
+
+    html_values = [
+        item.get("value", "")
+        for item in entry.get("content", [])
+    ]
+
+    html_values.append(
+        entry.get("summary_detail", {}).get("value", "")
+    )
+
+    html_values.append(entry.get("description", ""))
+
+    for value in html_values:
+        matches = re.findall(
+            r'<(?:video|source)[^>]+src=["\']([^"\']+)["\']',
+            value or "",
+            re.I,
+        )
+
+        candidates.extend(matches)
+
+    for candidate in candidates:
+        video_url = urljoin(feed_url, str(candidate).strip())
+        path = video_url.split("?", 1)[0].lower()
+
+        if path.endswith((".mp4", ".m4v", ".mov")):
+            return video_url
+
+    return None
+
+
+# ==================================================
 # TELEGRAM API
 # ==================================================
 
@@ -415,6 +470,7 @@ async def telegram_request(
     method,
     data=None,
     image=None,
+    video=None,
 ):
 
     url = (
@@ -422,19 +478,27 @@ async def telegram_request(
         f"{BOT_TOKEN}/{method}"
     )
 
-    if image is not None:
+    if image is not None or video is not None:
 
         form = aiohttp.FormData()
 
         for key, value in (data or {}).items():
             form.add_field(key, str(value))
 
-        form.add_field(
-            "photo",
-            image,
-            filename="news.jpg",
-            content_type="image/jpeg",
-        )
+        if video is not None:
+            form.add_field(
+                "video",
+                video,
+                filename="news.mp4",
+                content_type="video/mp4",
+            )
+        else:
+            form.add_field(
+                "photo",
+                image,
+                filename="news.jpg",
+                content_type="image/jpeg",
+            )
 
         async with session.post(
             url,
@@ -483,10 +547,8 @@ async def send_text(session, message):
                     "is_disabled": True
                 },
             },
-        )
-
-
-# ==================================================
+)
+        # ==================================================
 # PUBLISH NEWS
 # ==================================================
 
@@ -495,10 +557,10 @@ async def publish_news(
     title,
     summary,
     image_url,
+    video_url,
     feed_name,
 ):
 
-    # Translate title and summary separately.
     title = await translate_to_persian(
         session,
         title,
@@ -528,7 +590,6 @@ async def publish_news(
     if summary and summary.lower() != title.lower():
         message += "\n\n" + summary
 
-    # Final source and URL cleanup.
     message = remove_source_names(
         message,
         feed_name,
@@ -537,8 +598,119 @@ async def publish_news(
     if not has_persian_text(message):
         return False
 
-    # Our channel footer only.
     message += FOOTER
+
+    # ==================================================
+    # DOWNLOAD VIDEO
+    # ==================================================
+
+    video_bytes = None
+
+    if video_url:
+
+        try:
+            timeout = aiohttp.ClientTimeout(total=35)
+
+            async with session.get(
+                video_url,
+                timeout=timeout,
+                allow_redirects=True,
+            ) as response:
+
+                if response.status == 200:
+
+                    content_type = response.headers.get(
+                        "Content-Type",
+                        "",
+                    ).lower()
+
+                    content_length = response.headers.get(
+                        "Content-Length"
+                    )
+
+                    if content_type.startswith("video/"):
+
+                        if (
+                            content_length
+                            and int(content_length) > MAX_VIDEO_SIZE
+                        ):
+                            log.warning(
+                                "Video is larger than upload limit."
+                            )
+
+                        else:
+
+                            content = await response.content.read(
+                                MAX_VIDEO_SIZE + 1
+                            )
+
+                            if len(content) <= MAX_VIDEO_SIZE:
+                                video_bytes = content
+
+                            else:
+                                log.warning(
+                                    "Video exceeded upload limit."
+                                )
+
+        except Exception as error:
+
+            log.warning(
+                "Video download failed: %s",
+                error,
+            )
+
+    # ==================================================
+    # SEND VIDEO TO TELEGRAM
+    # ==================================================
+
+    if video_bytes:
+
+        try:
+
+            if len(message) <= 1024:
+
+                await telegram_request(
+                    session,
+                    "sendVideo",
+                    {
+                        "chat_id": CHANNEL,
+                        "caption": message,
+                        "supports_streaming": "true",
+                    },
+                    video=video_bytes,
+                )
+
+            else:
+
+                await telegram_request(
+                    session,
+                    "sendVideo",
+                    {
+                        "chat_id": CHANNEL,
+                        "supports_streaming": "true",
+                    },
+                    video=video_bytes,
+                )
+
+                await send_text(
+                    session,
+                    message,
+                )
+
+            log.info("Video published successfully.")
+
+            return True
+
+        except Exception as error:
+
+            log.warning(
+                "Video publishing failed: %s",
+                error,
+            )
+
+    # ==================================================
+    # DOWNLOAD IMAGE
+    # ==================================================
 
     image_bytes = None
 
@@ -570,10 +742,15 @@ async def publish_news(
                             image_bytes = content
 
         except Exception as error:
+
             log.warning(
                 "Image download failed: %s",
                 error,
             )
+
+    # ==================================================
+    # SEND IMAGE TO TELEGRAM
+    # ==================================================
 
     if image_bytes:
 
@@ -612,9 +789,13 @@ async def publish_news(
         except Exception as error:
 
             log.warning(
-                "Photo publishing failed; trying text: %s",
+                "Photo publishing failed: %s",
                 error,
             )
+
+    # ==================================================
+    # TEXT FALLBACK
+    # ==================================================
 
     await send_text(
         session,
@@ -687,7 +868,6 @@ async def read_feed(session, feed):
                 :INITIAL_PUBLISH_LIMIT
             ]
 
-            # Mark older entries as already seen.
             for old_entry in entries[INITIAL_PUBLISH_LIMIT:]:
 
                 old_title = clean_text(
@@ -730,6 +910,7 @@ async def read_feed(session, feed):
             )
 
             if is_published(key):
+
                 duplicate_count += 1
                 continue
 
@@ -737,16 +918,25 @@ async def read_feed(session, feed):
                 entry.get("summary", "")
             )
 
+            # Detect image
             image_url = get_image(
                 entry,
                 feed_url,
             )
 
+            # Detect video
+            video_url = get_video(
+                entry,
+                feed_url,
+            )
+
+            # Publish news
             success = await publish_news(
                 session,
                 original_title,
                 original_summary,
                 image_url,
+                video_url,
                 name,
             )
 
@@ -885,4 +1075,3 @@ if __name__ == "__main__":
     finally:
 
         db.close()
-    
