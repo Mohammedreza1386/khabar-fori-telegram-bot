@@ -29,7 +29,7 @@ MAX_FEED_ENTRIES = 80
 MAX_IMAGE_SIZE = 8 * 1024 * 1024
 MAX_VIDEO_SIZE = 49 * 1024 * 1024
 INITIAL_PUBLISH_LIMIT = 4
-MAX_NEW_ATTEMPTS_PER_FEED = 3
+MAX_NEW_ATTEMPTS_PER_FEED = 2
 TRANSLATION_RETRIES = 2
 
 FOOTER = "\n\n━━━━━━━━━━━━\n🔴 @Khabar_fori_2026"
@@ -39,38 +39,20 @@ FOOTER = "\n\n━━━━━━━━━━━━\n🔴 @Khabar_fori_2026"
 # ==================================================
 
 FEEDS = [
-    {
-        "name": "BBC فارسی",
-        "url": "https://feeds.bbci.co.uk/persian/rss.xml",
-    },
-    {
-        "name": "دویچه‌وله فارسی",
-        "url": "https://rss.dw.com/xml/rss-fa-all",
-    },
-    {
-        "name": "رادیو فردا",
-        "url": "https://www.radiofarda.com/api/z-pqpiev-qpp",
-    },
-    {
-        "name": "گوگل نیوز ایران",
-        "url": "https://news.google.com/rss/search?q=%D8%A7%DB%8C%D8%B1%D8%A7%D9%86&hl=fa&gl=IR&ceid=IR:fa",
-    },
-    {
-        "name": "گوگل نیوز جهان",
-        "url": "https://news.google.com/rss/search?q=%D8%AC%D9%87%D8%A7%D9%86&hl=fa&gl=IR&ceid=IR:fa",
-    },
-    {
-        "name": "گوگل نیوز اقتصاد",
-        "url": "https://news.google.com/rss/search?q=%D8%A7%D9%82%D8%AA%D8%B5%D8%A7%D8%AF&hl=fa&gl=IR&ceid=IR:fa",
-    },
-    {
-        "name": "گوگل نیوز ورزش",
-        "url": "https://news.google.com/rss/search?q=%D9%88%D8%B1%D8%B2%D8%B4&hl=fa&gl=IR&ceid=IR:fa",
-    },
-    {
-        "name": "گوگل نیوز فناوری",
-        "url": "https://news.google.com/rss/search?q=%D9%81%D9%86%D8%A7%D9%88%D8%B1%DB%8C&hl=fa&gl=IR&ceid=IR:fa",
-    },
+    {"name": "BBC فارسی", "url": "https://feeds.bbci.co.uk/persian/rss.xml"},
+    {"name": "دویچه‌وله فارسی", "url": "https://rss.dw.com/xml/rss-fa-all"},
+    {"name": "ایسنا", "url": "https://www.isna.ir/rss"},
+    {"name": "خبرگزاری مهر", "url": "https://www.mehrnews.com/rss"},
+    {"name": "خبرگزاری تسنیم", "url": "https://www.tasnimnews.com/fa/rss/feed/0/8/0/%D9%85%D9%87%D9%85%D8%AA%D8%B1%DB%8C%D9%86-%D8%A7%D8%AE%D8%A8%D8%A7%D8%B1-%D8%AA%D8%B3%D9%86%DB%8C%D9%85"},
+    {"name": "باشگاه خبرنگاران جوان", "url": "https://www.yjc.ir/fa/rss/allnews"},
+    {"name": "تابناک", "url": "https://www.tabnak.ir/fa/rss/allnews"},
+    {"name": "خبرآنلاین", "url": "https://www.khabaronline.ir/rss"},
+    {"name": "عصر ایران", "url": "https://www.asriran.com/fa/rss/allnews"},
+    {"name": "گوگل نیوز ایران", "url": "https://news.google.com/rss/search?q=%D8%A7%DB%8C%D8%B1%D8%A7%D9%86+OR+%D8%AA%D9%87%D8%B1%D8%A7%D9%86+OR+%D8%A7%D8%B3%D8%AA%D8%A7%D9%86%D9%87%D8%A7&hl=fa&gl=IR&ceid=IR:fa"},
+    {"name": "گوگل نیوز جهان", "url": "https://news.google.com/rss/search?q=%D8%A7%D8%AE%D8%A8%D8%A7%D8%B1+%D8%AC%D9%87%D8%A7%D9%86+OR+%D8%A8%DB%8C%D9%86%E2%80%8C%D8%A7%D9%84%D9%85%D9%84%D9%84&hl=fa&gl=IR&ceid=IR:fa"},
+    {"name": "گوگل نیوز اقتصاد", "url": "https://news.google.com/rss/search?q=%D8%A7%D9%82%D8%AA%D8%B5%D8%A7%D8%AF+OR+%D8%A8%D8%A7%D8%B2%D8%A7%D8%B1+OR+%D8%A7%D8%B1%D8%B2+OR+%D8%A8%D9%88%D8%B1%D8%B3&hl=fa&gl=IR&ceid=IR:fa"},
+    {"name": "گوگل نیوز ورزش", "url": "https://news.google.com/rss/search?q=%D9%88%D8%B1%D8%B2%D8%B4+OR+%D9%81%D9%88%D8%AA%D8%A8%D8%A7%D9%84+OR+%D8%B1%D9%88%D9%86%D8%A7%D9%84%D8%AF%D9%88&hl=fa&gl=IR&ceid=IR:fa"},
+    {"name": "گوگل نیوز فناوری", "url": "https://news.google.com/rss/search?q=%D9%81%D9%86%D8%A7%D9%88%D8%B1%DB%8C+OR+%D8%AA%DA%A9%D9%86%D9%88%D9%84%D9%88%DA%98%DB%8C+OR+%D9%87%D9%88%D8%B4+%D9%85%D8%B5%D9%86%D9%88%D8%B9%DB%8C&hl=fa&gl=IR&ceid=IR:fa"},
 ]
 
 # ==================================================
@@ -178,11 +160,15 @@ SOURCE_NAMES = [
     "Google News",
     "گوگل نیوز",
     "خبرگزاری مهر",
-    "ایرنا",
+    "خبرگزاری تسنیم",
+    "تسنیم",
+    "باشگاه خبرنگاران جوان",
+    "خبرگزاری ایسنا",
     "ایسنا",
     "خبرآنلاین",
     "تابناک",
     "عصر ایران",
+    "YJC",
 ]
 
 
@@ -984,6 +970,64 @@ async def publish_news(
 
 
 # ==================================================
+# GOOGLE NEWS RELEVANCE FILTER
+# ==================================================
+
+GOOGLE_FILTERS = {
+    "گوگل نیوز ایران": re.compile(
+        r"ایران|تهران|ایرانی|استان|مجلس|دولت|وزارت|رئیس.?جمهور|سپاه|ارتش|تحریم|برجام|نفت|خلیج فارس|کرج|اصفهان|شیراز|تبریز|مشهد",
+        re.I,
+    ),
+
+    "گوگل نیوز اقتصاد": re.compile(
+        r"اقتصاد|بازار|ارز|دلار|یورو|طلا|سکه|بورس|بانک|تورم|نفت|تجارت|صادرات|واردات|قیمت|سهام|سرمایه|financial|economy|market",
+        re.I,
+    ),
+
+    "گوگل نیوز ورزش": re.compile(
+        r"ورزش|فوتبال|والیبال|بسکتبال|تنیس|کشتی|المپیک|لیگ|النصر|رونالدو|مسی|نیمار|رئال|بارسلونا|منچستر|پرسپولیس|استقلال|champions|football|soccer|basketball|tennis|nba|ronaldo|messi",
+        re.I,
+    ),
+
+    "گوگل نیوز فناوری": re.compile(
+        r"فناوری|تکنولوژی|هوش مصنوعی|اینترنت|موبایل|گوشی|اپلیکیشن|نرم.?افزار|سخت.?افزار|ربات|فضا|ماهواره|امنیت سایبری|technology|artificial intelligence|software|smartphone|cyber",
+        re.I,
+    ),
+
+    "گوگل نیوز جهان": re.compile(
+        r"جهان|بین.?الملل|آمریکا|روسیه|چین|اروپا|اسرائیل|فلسطین|اوکراین|سازمان ملل|خاورمیانه|جهانی|world|international|global",
+        re.I,
+    ),
+}
+
+
+def is_relevant_entry(title, feed):
+    pattern = GOOGLE_FILTERS.get(feed.get("name", ""))
+
+    if pattern is None:
+        return True
+
+    # نام رسانه‌ای که گوگل به انتهای عنوان اضافه می‌کند
+    # از بررسی موضوع خبر کنار گذاشته می‌شود.
+    main_title = re.split(
+        r"\s[-–—|]\s",
+        title,
+        maxsplit=1,
+    )[0]
+
+    if pattern.search(main_title):
+        return True
+
+    log.info(
+        "Google News item filtered as unrelated | %s | %s",
+        feed.get("name", ""),
+        title[:100],
+    )
+
+    return False
+
+
+# ==================================================
 # RSS READER
 # ==================================================
 
@@ -1084,6 +1128,9 @@ async def read_feed(session, feed):
             if not original_title:
                 continue
 
+            if not is_relevant_entry(original_title, feed):
+                continue
+
             key = make_fingerprint(
                 original_title
             )
@@ -1112,6 +1159,13 @@ async def read_feed(session, feed):
             video_url = get_video(
                 entry,
                 feed_url,
+            )
+
+            log.info(
+                "Media detected | %s | image=%s | video=%s",
+                name,
+                bool(image_url),
+                bool(video_url),
             )
 
             # Publish news
