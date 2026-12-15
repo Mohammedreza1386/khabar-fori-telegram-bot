@@ -729,6 +729,105 @@ async def download_image(session, image_url):
     return None
 
 
+# ==================================================
+# KHABAR FORI WATERMARK
+# ==================================================
+
+WATERMARK_PATH = Path(
+    "assets/khabar_fori_watermark.jpg"
+)
+
+
+def apply_watermark(image_bytes):
+    if not image_bytes:
+        return None
+
+    try:
+        with Image.open(
+            BytesIO(image_bytes)
+        ) as original:
+
+            base = original.convert("RGBA")
+
+        with Image.open(
+            WATERMARK_PATH
+        ) as logo_source:
+
+            logo = logo_source.convert("RGBA")
+
+        # Circular logo crop
+        size = min(logo.size)
+
+        left = (logo.width - size) // 2
+        top = (logo.height - size) // 2
+
+        logo = logo.crop((
+            left,
+            top,
+            left + size,
+            top + size,
+        ))
+
+        # Circular transparency mask
+        mask = Image.new("L", (size, size), 0)
+
+        draw = ImageDraw.Draw(mask)
+
+        draw.ellipse(
+            (0, 0, size - 1, size - 1),
+            fill=255,
+        )
+
+        logo.putalpha(mask)
+
+        # Logo size: 18% of photo width
+        logo_size = max(
+            60,
+            int(base.width * 0.18)
+        )
+
+        logo = logo.resize(
+            (logo_size, logo_size),
+            Image.Resampling.LANCZOS,
+        )
+
+        # Position: bottom right
+        margin = max(
+            15,
+            int(base.width * 0.025)
+        )
+
+        x = base.width - logo_size - margin
+        y = base.height - logo_size - margin
+
+        base.alpha_composite(
+            logo,
+            (x, y),
+        )
+
+        output = BytesIO()
+
+        base.convert("RGB").save(
+            output,
+            format="JPEG",
+            quality=94,
+            optimize=True,
+        )
+
+        log.info("Watermark applied successfully.")
+
+        return output.getvalue()
+
+    except Exception as error:
+        log.exception(
+            "Watermark error: %s",
+            error,
+        )
+
+        return image_bytes
+        
+
+
 async def download_direct_video(session, video_url):
     if not video_url:
         return None
