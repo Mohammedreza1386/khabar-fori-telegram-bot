@@ -5,9 +5,11 @@ import logging
 import os
 import re
 import sqlite3
+from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlparse
+from zoneinfo import ZoneInfo
 
 import aiohttp
 import feedparser
@@ -42,6 +44,9 @@ MAX_VIDEO_SIZE = 49 * 1024 * 1024
 
 TRANSLATION_RETRIES = 3
 
+MAX_TOTAL_PUBLISH_PER_RUN = 8
+MAX_TELEGRAM_POSTS_PER_CHANNEL = 3
+
 FOOTER = "\n\n━━━━━━━━━━━━\n🔴 @Khabar_fori_2026"
 
 HTTP_TIMEOUT = aiohttp.ClientTimeout(
@@ -60,6 +65,22 @@ HEADERS = {
         "text/xml, text/html, */*"
     ),
 }
+
+
+# ============================================================
+# TEHRAN QUIET HOURS
+# No news from 02:00 to 08:00
+# ============================================================
+
+TEHRAN_TZ = ZoneInfo("Asia/Tehran")
+
+
+def is_publishing_time():
+    now = datetime.now(TEHRAN_TZ)
+
+    return not (
+        2 <= now.hour < 8
+    )
 
 
 # ============================================================
@@ -83,6 +104,8 @@ def google_news_feed(name, query):
 # ============================================================
 
 FEEDS = [
+    # Persian sources
+
     {
         "name": "BBC فارسی",
         "url": "https://feeds.bbci.co.uk/persian/rss.xml",
@@ -120,7 +143,7 @@ FEEDS = [
         "url": "https://www.asriran.com/fa/rss/allnews",
     },
 
-    # INTERNATIONAL AND MIDDLE EAST
+    # International and Middle East
 
     {
         "name": "BBC Middle East",
@@ -151,7 +174,7 @@ FEEDS = [
         "url": "https://www.theguardian.com/world/middleeast/rss",
     },
 
-    # AMERICAN NEWS MEDIA
+    # American media
 
     google_news_feed(
         "Axios",
@@ -222,7 +245,7 @@ FEEDS = [
         "site:latimes.com",
     ),
 
-    # TOPICS
+    # Topic-based news
 
     google_news_feed(
         "Google News Middle East",
@@ -621,9 +644,14 @@ def get_image(entry, feed_url):
         if not url:
             return
 
-        url = urljoin(feed_url, str(url).strip())
+        url = urljoin(
+            feed_url,
+            str(url).strip(),
+        )
 
-        media_type = str(media_type or "").lower()
+        media_type = str(
+            media_type or ""
+        ).lower()
 
         if media_type and not media_type.startswith("image/"):
             if not re.search(
@@ -708,14 +736,19 @@ def get_video(entry, feed_url):
         if not url:
             return
 
-        url = urljoin(feed_url, str(url).strip())
+        url = urljoin(
+            feed_url,
+            str(url).strip(),
+        )
 
         if url.startswith(("http://", "https://")):
             candidates.append(url)
 
     for item in entry.get("media_content", []):
         url = item.get("url")
-        media_type = str(item.get("type") or "").lower()
+        media_type = str(
+            item.get("type") or ""
+        ).lower()
 
         if (
             media_type.startswith("video/")
@@ -729,7 +762,9 @@ def get_video(entry, feed_url):
 
     for item in entry.get("enclosures", []):
         url = item.get("href") or item.get("url")
-        media_type = str(item.get("type") or "").lower()
+        media_type = str(
+            item.get("type") or ""
+        ).lower()
 
         if media_type.startswith("video/"):
             add(url)
@@ -863,10 +898,12 @@ def apply_watermark(image_bytes):
         ))
 
         mask = Image.new("L", logo.size, 0)
+
         ImageDraw.Draw(mask).ellipse(
             (0, 0, size - 1, size - 1),
             fill=255,
         )
+
         logo.putalpha(mask)
 
         logo_size = max(
@@ -904,7 +941,10 @@ def apply_watermark(image_bytes):
         return output.getvalue()
 
     except Exception:
-        log.exception("Watermark processing failed.")
+        log.exception(
+            "Watermark processing failed."
+        )
+
         return image_bytes
 
 
@@ -989,10 +1029,14 @@ async def extract_video(video_url, article_url):
             return data
 
     except asyncio.TimeoutError:
-        log.warning("Video extraction timed out.")
+        log.warning(
+            "Video extraction timed out."
+        )
 
     except Exception:
-        log.exception("Video extraction failed.")
+        log.exception(
+            "Video extraction failed."
+        )
 
     return None
 
@@ -1019,7 +1063,10 @@ async def telegram_request(
                 form = aiohttp.FormData()
 
                 for key, value in (data or {}).items():
-                    form.add_field(key, str(value))
+                    form.add_field(
+                        key,
+                        str(value),
+                    )
 
                 if video is not None:
                     form.add_field(
@@ -1047,6 +1094,7 @@ async def telegram_request(
                     data=form,
                     timeout=timeout,
                 ) as response:
+
                     result = await response.json(
                         content_type=None
                     )
@@ -1056,13 +1104,16 @@ async def telegram_request(
                     url,
                     json=data or {},
                 ) as response:
+
                     result = await response.json(
                         content_type=None
                     )
 
             if response.status >= 500:
                 if attempt < 4:
-                    await asyncio.sleep(2 ** (attempt + 1))
+                    await asyncio.sleep(
+                        2 ** (attempt + 1)
+                    )
                     continue
 
                 raise RuntimeError(
@@ -1089,7 +1140,9 @@ async def telegram_request(
             )
 
             if attempt < 4:
-                await asyncio.sleep(2 ** (attempt + 1))
+                await asyncio.sleep(
+                    2 ** (attempt + 1)
+                )
             else:
                 raise
 
@@ -1230,7 +1283,9 @@ async def publish_news(
     )
 
     if not title or not has_persian_text(title):
-        log.warning("News rejected: title translation failed.")
+        log.warning(
+            "News rejected: title translation failed."
+        )
         return False
 
     summary = await translate_to_persian(
@@ -1286,11 +1341,16 @@ async def publish_news(
                     message,
                 )
 
-            log.info("Video news published.")
+            log.info(
+                "Video news published."
+            )
+
             return True
 
         except Exception:
-            log.exception("Video publishing failed.")
+            log.exception(
+                "Video publishing failed."
+            )
 
     # IMAGE SECOND
 
@@ -1327,11 +1387,16 @@ async def publish_news(
                     message,
                 )
 
-            log.info("Image news published.")
+            log.info(
+                "Image news published."
+            )
+
             return True
 
         except Exception:
-            log.exception("Image publishing failed.")
+            log.exception(
+                "Image publishing failed."
+            )
 
     # TEXT FALLBACK
 
@@ -1340,7 +1405,10 @@ async def publish_news(
         message,
     )
 
-    log.info("Text-only news published.")
+    log.info(
+        "Text-only news published."
+    )
+
     return True
 
 
@@ -1348,11 +1416,8 @@ async def publish_news(
 # END OF PART 2
 # ============================================================
 # ============================================================
-# GLOBAL PUBLISH LIMIT
+# GLOBAL PUBLISH COUNTER
 # ============================================================
-
-MAX_TOTAL_PUBLISH_PER_RUN = 8
-MAX_TELEGRAM_POSTS_PER_CHANNEL = 3
 
 published_this_run = 0
 
@@ -1389,7 +1454,9 @@ def is_relevant_entry(title, feed):
     if pattern is None:
         return True
 
-    return bool(pattern.search(title))
+    return bool(
+        pattern.search(title)
+    )
 
 
 # ============================================================
@@ -1512,7 +1579,8 @@ def extract_telegram_messages(page_html, channel):
         # ORIGINAL POST LINK
 
         article_url = (
-            f"https://t.me/{channel}/{post_id.split('/')[-1]}"
+            f"https://t.me/{channel}/"
+            f"{post_id.split('/')[-1]}"
         )
 
         title, summary = split_news_text(text)
@@ -1537,9 +1605,7 @@ async def read_public_telegram_channel(
 
     feed_name = f"Telegram: {channel}"
 
-    page_url = (
-        f"https://t.me/s/{channel}"
-    )
+    page_url = f"https://t.me/s/{channel}"
 
     log.info(
         "Checking public Telegram channel: %s",
@@ -1692,6 +1758,7 @@ async def read_feed(session, feed):
         ) as response:
 
             response.raise_for_status()
+
             raw_data = await response.read()
 
         parsed = feedparser.parse(raw_data)
@@ -1729,6 +1796,7 @@ async def read_feed(session, feed):
                         old_title,
                         feed_name,
                     )
+
         else:
             entries_to_process = entries
 
@@ -1854,6 +1922,20 @@ async def main():
     global published_this_run
 
     published_this_run = 0
+
+    # IMPORTANT:
+    # Do not publish or fetch news during quiet hours.
+
+    if not is_publishing_time():
+        now = datetime.now(TEHRAN_TZ)
+
+        log.info(
+            "Quiet hours active. Tehran time: %s. "
+            "News publishing is disabled until 08:00.",
+            now.strftime("%H:%M:%S"),
+        )
+
+        return
 
     if not BOT_TOKEN:
         raise RuntimeError(
