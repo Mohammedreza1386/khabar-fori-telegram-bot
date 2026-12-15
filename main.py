@@ -9,6 +9,8 @@ import sqlite3
 import tempfile
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
+from io import BytesIO
+from PIL import Image, ImageDraw
 
 import aiohttp
 import feedparser
