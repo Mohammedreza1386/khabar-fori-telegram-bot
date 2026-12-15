@@ -1175,10 +1175,11 @@ async def publish_news(
     # ==================================================
 
     image_bytes = await download_image(
-        session,
-        image_url,
-    )
-    if image_bytes:
+    session,
+    image_url,
+)
+
+if image_bytes:
     image_bytes = apply_watermark(
         image_bytes
     )
