@@ -1134,38 +1134,80 @@ async def send_text(session, message):
 # ==================================================
 
 async def telegram_api(session, method, data=None):
+async def telegram_api(session, method, data=None):
     url = (
         f"https://api.telegram.org/bot"
         f"{BOT_TOKEN}/{method}"
     )
 
-    try:
-        async with session.post(
-            url,
-            json=data or {},
-            timeout=HTTP_TIMEOUT,
-        ) as response:
+    max_retries = 5
 
-            result = await response.json(
-                content_type=None
+    for attempt in range(max_retries):
+        try:
+            async with session.post(
+                url,
+                json=data or {},
+                timeout=HTTP_TIMEOUT,
+            ) as response:
+
+                result = await response.json(
+                    content_type=None
+                )
+
+                if response.status >= 500:
+                    log.warning(
+                        "Telegram server error: %s",
+                        response.status,
+                    )
+
+                    if attempt < max_retries - 1:
+                        await asyncio.sleep(2 ** (attempt + 1))
+                        continue
+
+                    return None
+
+                if not result.get("ok"):
+                    log.error(
+                        "Telegram API error (%s): %s",
+                        method,
+                        result,
+                    )
+                    return None
+
+                return result.get("result")
+
+        except (
+            aiohttp.ClientError,
+            asyncio.TimeoutError,
+            ConnectionError,
+        ) as error:
+
+            log.warning(
+                "Telegram connection attempt %s/%s failed: %s",
+                attempt + 1,
+                max_retries,
+                error,
             )
 
-            if not result.get("ok"):
-                log.error(
-                    "Telegram API error (%s): %s",
-                    method,
-                    result,
+            if attempt < max_retries - 1:
+                await asyncio.sleep(
+                    2 ** (attempt + 1)
                 )
-                return None
 
-            return result.get("result")
+        except Exception:
+            log.exception(
+                "Unexpected Telegram API error: %s",
+                method,
+            )
+            return None
 
-    except Exception:
-        log.exception(
-            "Telegram API request failed: %s",
-            method,
-        )
-        return None
+    log.error(
+        "Telegram API unavailable after %s attempts: %s",
+        max_retries,
+        method,
+    )
+
+    return None
 
 async def publish_news(
     session,
