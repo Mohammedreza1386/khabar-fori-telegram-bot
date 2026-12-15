@@ -1178,6 +1178,10 @@ async def publish_news(
         session,
         image_url,
     )
+    if image_bytes:
+    image_bytes = apply_watermark(
+        image_bytes
+    )
 
     # ==================================================
     # STEP 5: SEND IMAGE
