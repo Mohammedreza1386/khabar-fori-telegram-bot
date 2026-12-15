@@ -1133,6 +1133,40 @@ async def send_text(session, message):
 # PUBLISH NEWS
 # ==================================================
 
+async def telegram_api(session, method, data=None):
+    url = (
+        f"https://api.telegram.org/bot"
+        f"{BOT_TOKEN}/{method}"
+    )
+
+    try:
+        async with session.post(
+            url,
+            json=data or {},
+            timeout=HTTP_TIMEOUT,
+        ) as response:
+
+            result = await response.json(
+                content_type=None
+            )
+
+            if not result.get("ok"):
+                log.error(
+                    "Telegram API error (%s): %s",
+                    method,
+                    result,
+                )
+                return None
+
+            return result.get("result")
+
+    except Exception:
+        log.exception(
+            "Telegram API request failed: %s",
+            method,
+        )
+        return None
+
 async def publish_news(
     session,
     title,
