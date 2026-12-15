@@ -5,15 +5,13 @@ import logging
 import os
 import re
 import sqlite3
-from pathlib import Path
-from urllib.parse import urljoin, urlparse
 from io import BytesIO
+from pathlib import Path
+from urllib.parse import quote, urljoin, urlparse
 
 import aiohttp
 import feedparser
 from PIL import Image, ImageDraw
-
-from video_extractor import download_video_from_page
 
 
 # ============================================================
@@ -31,12 +29,17 @@ DATABASE = Path(
     os.getenv("DATABASE_PATH", "data/news.sqlite3")
 )
 
-MAX_FEED_ENTRIES = 100
+PUBLIC_TELEGRAM_CHANNELS = [
+    "AkhbarTelFori",
+]
+
+MAX_FEED_ENTRIES = 80
+MAX_NEW_ATTEMPTS_PER_FEED = 3
+INITIAL_PUBLISH_LIMIT = 3
+
 MAX_IMAGE_SIZE = 8 * 1024 * 1024
 MAX_VIDEO_SIZE = 49 * 1024 * 1024
 
-INITIAL_PUBLISH_LIMIT = 4
-MAX_NEW_ATTEMPTS_PER_FEED = 3
 TRANSLATION_RETRIES = 3
 
 FOOTER = "\n\n━━━━━━━━━━━━\n🔴 @Khabar_fori_2026"
@@ -46,6 +49,33 @@ HTTP_TIMEOUT = aiohttp.ClientTimeout(
     connect=15,
     sock_read=30,
 )
+
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 Chrome/131.0 Safari/537.36"
+    ),
+    "Accept": (
+        "application/rss+xml, application/xml, "
+        "text/xml, text/html, */*"
+    ),
+}
+
+
+# ============================================================
+# GOOGLE NEWS RSS BUILDER
+# ============================================================
+
+def google_news_feed(name, query):
+    encoded = quote(query)
+
+    return {
+        "name": name,
+        "url": (
+            "https://news.google.com/rss/search?q="
+            f"{encoded}&hl=en-US&gl=US&ceid=US:en"
+        ),
+    }
 
 
 # ============================================================
@@ -70,8 +100,8 @@ FEEDS = [
         "url": "https://www.mehrnews.com/rss",
     },
     {
-        "name": "خبرگزاری تسنیم",
-        "url": "https://www.tasnimnews.com/fa/rss/feed/0/8/0/%D9%85%D9%87%D9%85%D8%AA%D8%B1%DB%8C%D9%86-%D8%A7%D8%AE%D8%A8%D8%A7%D8%B1-%D8%AA%D8%B3%D9%86%DB%8C%D9%85",
+        "name": "تسنیم",
+        "url": "https://www.tasnimnews.com/fa/rss",
     },
     {
         "name": "باشگاه خبرنگاران جوان",
@@ -90,22 +120,22 @@ FEEDS = [
         "url": "https://www.asriran.com/fa/rss/allnews",
     },
 
-    # INTERNATIONAL NEWS
+    # INTERNATIONAL AND MIDDLE EAST
 
     {
         "name": "BBC Middle East",
         "url": "https://feeds.bbci.co.uk/news/world/middle_east/rss.xml",
     },
     {
-        "name": "Al Jazeera English",
+        "name": "Al Jazeera",
         "url": "https://www.aljazeera.com/xml/rss/all.xml",
     },
     {
-        "name": "The Times of Israel",
+        "name": "Times of Israel",
         "url": "https://www.timesofisrael.com/feed/",
     },
     {
-        "name": "The Jerusalem Post",
+        "name": "Jerusalem Post",
         "url": "https://www.jpost.com/rss/rssfeedsfrontpage.aspx",
     },
     {
@@ -113,7 +143,7 @@ FEEDS = [
         "url": "https://www.ynetnews.com/Integration/StoryRss2.xml",
     },
     {
-        "name": "France 24 Middle East",
+        "name": "France 24",
         "url": "https://www.france24.com/en/middle-east/rss",
     },
     {
@@ -121,40 +151,108 @@ FEEDS = [
         "url": "https://www.theguardian.com/world/middleeast/rss",
     },
 
-    # GOOGLE NEWS
+    # AMERICAN NEWS MEDIA
 
-    {
-        "name": "گوگل نیوز ایران",
-        "url": "https://news.google.com/rss/search?q=Iran+OR+Tehran&hl=fa&gl=IR&ceid=IR:fa",
-    },
-    {
-        "name": "گوگل نیوز جهان",
-        "url": "https://news.google.com/rss/search?q=World+OR+International+News&hl=fa&gl=IR&ceid=IR:fa",
-    },
-    {
-        "name": "گوگل نیوز اقتصاد",
-        "url": "https://news.google.com/rss/search?q=Economy+OR+Market+OR+Currency&hl=fa&gl=IR&ceid=IR:fa",
-    },
-    {
-        "name": "گوگل نیوز ورزش",
-        "url": "https://news.google.com/rss/search?q=Football+OR+Sport+OR+Ronaldo&hl=fa&gl=IR&ceid=IR:fa",
-    },
-    {
-        "name": "گوگل نیوز فناوری",
-        "url": "https://news.google.com/rss/search?q=Technology+OR+Artificial+Intelligence&hl=fa&gl=IR&ceid=IR:fa",
-    },
-    {
-        "name": "Google News Middle East",
-        "url": "https://news.google.com/rss/search?q=Middle+East+OR+Israel+OR+Palestine+OR+Gaza+OR+Lebanon+OR+Syria+OR+Iraq+OR+Yemen&hl=en-US&gl=US&ceid=US:en",
-    },
-    {
-        "name": "Google News Israel Palestine",
-        "url": "https://news.google.com/rss/search?q=Israel+OR+Palestine+OR+Gaza+OR+West+Bank&hl=en-US&gl=US&ceid=US:en",
-    },
-    {
-        "name": "Google News Iran Region",
-        "url": "https://news.google.com/rss/search?q=Iran+OR+Israel+OR+Lebanon+OR+Syria+OR+Iraq+OR+Yemen&hl=en-US&gl=US&ceid=US:en",
-    },
+    google_news_feed(
+        "Axios",
+        "site:axios.com",
+    ),
+    google_news_feed(
+        "Associated Press",
+        "site:apnews.com",
+    ),
+    google_news_feed(
+        "NPR",
+        "site:npr.org",
+    ),
+    google_news_feed(
+        "CNN",
+        "site:cnn.com",
+    ),
+    google_news_feed(
+        "CBS News",
+        "site:cbsnews.com",
+    ),
+    google_news_feed(
+        "NBC News",
+        "site:nbcnews.com",
+    ),
+    google_news_feed(
+        "ABC News",
+        "site:abcnews.go.com",
+    ),
+    google_news_feed(
+        "Fox News",
+        "site:foxnews.com",
+    ),
+    google_news_feed(
+        "The New York Times",
+        "site:nytimes.com",
+    ),
+    google_news_feed(
+        "The Washington Post",
+        "site:washingtonpost.com",
+    ),
+    google_news_feed(
+        "Politico",
+        "site:politico.com",
+    ),
+    google_news_feed(
+        "CNBC",
+        "site:cnbc.com",
+    ),
+    google_news_feed(
+        "Bloomberg",
+        "site:bloomberg.com",
+    ),
+    google_news_feed(
+        "The Hill",
+        "site:thehill.com",
+    ),
+    google_news_feed(
+        "USA Today",
+        "site:usatoday.com",
+    ),
+    google_news_feed(
+        "Wall Street Journal",
+        "site:wsj.com",
+    ),
+    google_news_feed(
+        "Los Angeles Times",
+        "site:latimes.com",
+    ),
+
+    # TOPICS
+
+    google_news_feed(
+        "Google News Middle East",
+        "Middle East OR Israel OR Palestine OR Gaza "
+        "OR Lebanon OR Syria OR Iraq OR Yemen",
+    ),
+    google_news_feed(
+        "Google News Iran",
+        "Iran OR Tehran OR Iranian",
+    ),
+    google_news_feed(
+        "Google News Israel Palestine",
+        "Israel OR Palestine OR Gaza OR West Bank",
+    ),
+    google_news_feed(
+        "Google News World",
+        "World news OR international breaking news",
+    ),
+    google_news_feed(
+        "Google News Economy",
+        "Economy OR markets OR inflation OR oil OR dollar",
+    ),
+    google_news_feed(
+        "Google News Technology",
+        "Technology OR artificial intelligence OR cybersecurity",
+    ),
+    google_news_feed(
+        "Google News Sports",
+        "Football OR soccer OR basketball OR tennis",
+    ),
 ]
 
 
@@ -249,34 +347,35 @@ SOURCE_NAMES = [
     "BBC News",
     "BBC فارسی",
     "بی‌بی‌سی فارسی",
-    "بی بی سی فارسی",
     "دویچه وله",
     "Deutsche Welle",
-    "DW News",
-    "DW فارسی",
     "Reuters",
     "رویترز",
     "CNN",
-    "الجزیره",
     "Al Jazeera",
-    "Radio Farda",
-    "رادیو فردا",
+    "الجزیره",
     "Associated Press",
     "AP News",
-    "The Guardian",
-    "New York Times",
+    "Axios",
+    "NPR",
+    "CBS News",
+    "NBC News",
+    "ABC News",
+    "Fox News",
+    "The New York Times",
+    "The Washington Post",
+    "Politico",
+    "Bloomberg",
+    "CNBC",
     "Google News",
     "گوگل نیوز",
     "خبرگزاری مهر",
     "خبرگزاری تسنیم",
     "تسنیم",
-    "باشگاه خبرنگاران جوان",
-    "خبرگزاری ایسنا",
     "ایسنا",
     "خبرآنلاین",
     "تابناک",
     "عصر ایران",
-    "YJC",
 ]
 
 
@@ -299,7 +398,7 @@ def clean_text(value):
     )
 
     value = re.sub(
-        r"https?://\S+|www\.\S+|t\.me/\S+",
+        r"https?://\S+|www\.\S+",
         "",
         value,
         flags=re.I,
@@ -315,25 +414,13 @@ def clean_text(value):
 def remove_source_names(text, feed_name=""):
     text = clean_text(text)
 
-    names = SOURCE_NAMES.copy()
-
-    if feed_name:
-        names.append(feed_name)
-
-    for name in names:
+    for name in SOURCE_NAMES:
         text = re.sub(
             re.escape(name),
             "",
             text,
             flags=re.I,
         )
-
-    text = re.sub(
-        r"(منبع خبر|منبع|Source|Via)\s*[:：]\s*[^.!؟\n،]*",
-        "",
-        text,
-        flags=re.I,
-    )
 
     return re.sub(
         r"\s+",
@@ -352,10 +439,7 @@ def clean_summary(value):
 
 def has_persian_text(text):
     return bool(
-        re.search(
-            r"[آ-ی]",
-            str(text or ""),
-        )
+        re.search(r"[آ-ی]", str(text or ""))
     )
 
 
@@ -374,7 +458,7 @@ def make_fingerprint(title):
 
 
 # ============================================================
-# PERSIAN TRANSLATION
+# TRANSLATION
 # ============================================================
 
 async def translate_to_persian(
@@ -382,10 +466,7 @@ async def translate_to_persian(
     text,
     feed_name="",
 ):
-    text = remove_source_names(
-        text,
-        feed_name,
-    )
+    text = clean_text(text)
 
     if not text:
         return ""
@@ -398,15 +479,10 @@ async def translate_to_persian(
         re.findall(r"[A-Za-z]", text)
     )
 
-    needs_translation = (
-        persian_count == 0
-        or latin_count >= max(
-            5,
-            persian_count * 0.20,
-        )
-    )
-
-    if not needs_translation:
+    if (
+        persian_count > 0
+        and latin_count < max(5, persian_count * 0.20)
+    ):
         return text
 
     source_hash = hashlib.sha256(
@@ -438,19 +514,12 @@ async def translate_to_persian(
             async with session.get(
                 "https://translate.googleapis.com/translate_a/single",
                 params=params,
-                timeout=HTTP_TIMEOUT,
             ) as response:
 
-                if (
-                    response.status == 429
-                    or response.status >= 500
-                ):
+                if response.status >= 500 or response.status == 429:
                     if attempt < TRANSLATION_RETRIES:
-                        await asyncio.sleep(
-                            2 ** (attempt + 1)
-                        )
+                        await asyncio.sleep(2 ** (attempt + 1))
                         continue
-
                     return ""
 
                 response.raise_for_status()
@@ -465,26 +534,9 @@ async def translate_to_persian(
                 if part and part[0]
             )
 
-            translated = remove_source_names(
-                translated,
-                feed_name,
-            )
+            translated = clean_text(translated)
 
-            if (
-                not translated
-                or not has_persian_text(translated)
-            ):
-                return ""
-
-            translated_persian = len(
-                re.findall(r"[آ-ی]", translated)
-            )
-
-            translated_latin = len(
-                re.findall(r"[A-Za-z]", translated)
-            )
-
-            if translated_latin > translated_persian:
+            if not has_persian_text(translated):
                 return ""
 
             db.execute(
@@ -494,23 +546,30 @@ async def translate_to_persian(
                 """,
                 (source_hash, translated),
             )
-
             db.commit()
 
             return translated
 
         except Exception as error:
             log.warning(
-                "Translation error: %s",
+                "Translation attempt failed: %s",
                 error,
             )
 
             if attempt < TRANSLATION_RETRIES:
-                await asyncio.sleep(
-                    2 ** (attempt + 1)
-                )
+                await asyncio.sleep(2 ** (attempt + 1))
 
     return ""
+
+
+# ============================================================
+# END OF PART 1
+# ============================================================
+# ============================================================
+# VIDEO EXTRACTOR
+# ============================================================
+
+from video_extractor import download_video_from_page
 
 
 # ============================================================
@@ -523,9 +582,7 @@ def newest_first(entries):
     entries.sort(
         key=lambda entry: (
             entry.get("published_parsed") is not None,
-            tuple(
-                entry.get("published_parsed") or ()
-            ),
+            tuple(entry.get("published_parsed") or ()),
         ),
         reverse=True,
     )
@@ -546,16 +603,13 @@ def valid_image_url(url):
     if parsed.scheme not in ("http", "https"):
         return False
 
-    path = parsed.path.lower()
-
     return not any(
-        item in path
-        for item in (
+        word in parsed.path.lower()
+        for word in (
             "avatar",
             "logo",
             "icon",
             "placeholder",
-            "default-image",
         )
     )
 
@@ -567,22 +621,11 @@ def get_image(entry, feed_url):
         if not url:
             return
 
-        url = urljoin(
-            feed_url,
-            str(url).strip(),
-        )
+        url = urljoin(feed_url, str(url).strip())
 
-        media_type = str(
-            media_type or ""
-        ).lower()
+        media_type = str(media_type or "").lower()
 
-        if media_type.startswith("video/"):
-            return
-
-        if (
-            media_type
-            and not media_type.startswith("image/")
-        ):
+        if media_type and not media_type.startswith("image/"):
             if not re.search(
                 r"\.(jpg|jpeg|png|webp)(?:$|[?#])",
                 url,
@@ -590,38 +633,26 @@ def get_image(entry, feed_url):
             ):
                 return
 
-        if not valid_image_url(url):
-            return
+        if valid_image_url(url):
+            try:
+                score = int(width or 0)
+            except (ValueError, TypeError):
+                score = 0
 
-        score = 0
-
-        try:
-            score = int(width or 0)
-        except (ValueError, TypeError):
-            pass
-
-        if (
-            "original" in url.lower()
-            or "large" in url.lower()
-        ):
-            score += 1000
-
-        candidates.append(
-            (score, url)
-        )
+            candidates.append((score, url))
 
     for item in entry.get("media_content", []):
         add(
             item.get("url"),
             item.get("type"),
-            item.get("width", 0),
+            item.get("width"),
         )
 
     for item in entry.get("media_thumbnail", []):
         add(
             item.get("url"),
             "image/jpeg",
-            item.get("width", 0),
+            item.get("width"),
         )
 
     for item in entry.get("enclosures", []):
@@ -637,31 +668,23 @@ def get_image(entry, feed_url):
                 item.get("type"),
             )
 
-    html_values = [
+    values = [
         item.get("value", "")
         for item in entry.get("content", [])
     ]
 
-    html_values.extend([
+    values.extend([
         entry.get("summary", ""),
         entry.get("description", ""),
     ])
 
-    for value in html_values:
-        if not value:
-            continue
-
-        matches = re.findall(
+    for value in values:
+        for url in re.findall(
             r'<img[^>]+(?:src|data-src)=["\']([^"\']+)',
-            value,
+            value or "",
             re.I,
-        )
-
-        for url in matches:
-            add(
-                url,
-                "image/jpeg",
-            )
+        ):
+            add(url, "image/jpeg")
 
     if not candidates:
         return None
@@ -671,12 +694,7 @@ def get_image(entry, feed_url):
         reverse=True,
     )
 
-    unique = list(dict.fromkeys(
-        item[1]
-        for item in candidates
-    ))
-
-    return unique[0]
+    return candidates[0][1]
 
 
 # ============================================================
@@ -687,144 +705,86 @@ def get_video(entry, feed_url):
     candidates = []
 
     def add(url):
-        if url:
-            url = urljoin(
-                feed_url,
-                str(url).strip(),
-            )
+        if not url:
+            return
 
-            if url.startswith(("http://", "https://")):
-                candidates.append(url)
+        url = urljoin(feed_url, str(url).strip())
+
+        if url.startswith(("http://", "https://")):
+            candidates.append(url)
 
     for item in entry.get("media_content", []):
-        media_url = item.get("url")
-        media_type = (
-            item.get("type") or ""
-        ).lower()
-
-        medium = (
-            item.get("medium") or ""
-        ).lower()
-
-        if (
-            media_type.startswith("video/")
-            or medium == "video"
-            or re.search(
-                r"\.(mp4|m4v|mov|m3u8|webm)(?:$|[?#])",
-                str(media_url or ""),
-                re.I,
-            )
-        ):
-            add(media_url)
-
-    for item in entry.get("enclosures", []):
-        media_url = (
-            item.get("href")
-            or item.get("url")
-        )
-
-        media_type = (
-            item.get("type") or ""
-        ).lower()
+        url = item.get("url")
+        media_type = str(item.get("type") or "").lower()
 
         if (
             media_type.startswith("video/")
             or re.search(
                 r"\.(mp4|m4v|mov|m3u8|webm)(?:$|[?#])",
-                str(media_url or ""),
+                str(url or ""),
                 re.I,
             )
         ):
-            add(media_url)
-
-    for item in entry.get("links", []):
-        media_url = item.get("href")
-        media_type = (
-            item.get("type") or ""
-        ).lower()
-
-        if media_type.startswith("video/"):
-            add(media_url)
-
-    html_values = [
-        item.get("value", "")
-        for item in entry.get("content", [])
-    ]
-
-    html_values.extend([
-        entry.get("summary", ""),
-        entry.get("description", ""),
-    ])
-
-    for value in html_values:
-        if not value:
-            continue
-
-        matches = re.findall(
-            r'<(?:video|source)[^>]+src=["\']([^"\']+)["\']',
-            value,
-            re.I,
-        )
-
-        for url in matches:
             add(url)
 
-    candidates.sort(
-        key=lambda url: (
-            not urlparse(url).path.lower().endswith(".mp4")
-        )
-    )
+    for item in entry.get("enclosures", []):
+        url = item.get("href") or item.get("url")
+        media_type = str(item.get("type") or "").lower()
+
+        if media_type.startswith("video/"):
+            add(url)
+
+    for value in [
+        item.get("value", "")
+        for item in entry.get("content", [])
+    ] + [
+        entry.get("summary", ""),
+        entry.get("description", ""),
+    ]:
+        for url in re.findall(
+            r'<(?:video|source)[^>]+src=["\']([^"\']+)["\']',
+            value or "",
+            re.I,
+        ):
+            add(url)
 
     unique = list(dict.fromkeys(candidates))
 
-    if unique:
-        log.info(
-            "Video candidate detected: %s",
-            urlparse(unique[0]).path[-80:],
-        )
-
-        return unique[0]
-
-    return None
+    return unique[0] if unique else None
 
 
 # ============================================================
-# END OF PART 1
-# ============================================================
-# ============================================================
-# FILE VALIDATION
+# MEDIA VALIDATION
 # ============================================================
 
 def valid_image_bytes(data):
     if not data:
         return False
 
-    if data.startswith((
+    return data.startswith((
         b"\xff\xd8\xff",
         b"\x89PNG\r\n\x1a\n",
         b"GIF87a",
         b"GIF89a",
-    )):
-        return True
-
-    return (
+    )) or (
         data.startswith(b"RIFF")
         and data[8:12] == b"WEBP"
     )
 
 
 def valid_video_bytes(data):
-    if not data or len(data) < 12:
-        return False
-
-    if data[4:8] == b"ftyp":
-        return True
-
-    return data.startswith(b"\x47")
+    return bool(
+        data
+        and len(data) >= 12
+        and (
+            data[4:8] == b"ftyp"
+            or data.startswith(b"\x47")
+        )
+    )
 
 
 # ============================================================
-# MEDIA DOWNLOAD
+# IMAGE DOWNLOAD
 # ============================================================
 
 async def download_image(session, image_url):
@@ -834,15 +794,10 @@ async def download_image(session, image_url):
     try:
         async with session.get(
             image_url,
-            timeout=HTTP_TIMEOUT,
             allow_redirects=True,
         ) as response:
 
             if response.status != 200:
-                log.warning(
-                    "Image HTTP error: %s",
-                    response.status,
-                )
                 return None
 
             content_type = response.headers.get(
@@ -851,38 +806,15 @@ async def download_image(session, image_url):
             ).lower()
 
             if not content_type.startswith("image/"):
-                log.warning(
-                    "Invalid image content type: %s",
-                    content_type,
-                )
                 return None
-
-            content_length = response.headers.get(
-                "Content-Length"
-            )
-
-            if content_length:
-                try:
-                    if int(content_length) > MAX_IMAGE_SIZE:
-                        log.warning("Image is too large.")
-                        return None
-                except ValueError:
-                    pass
 
             data = await response.read()
 
             if len(data) > MAX_IMAGE_SIZE:
-                log.warning("Image exceeded size limit.")
                 return None
 
             if not valid_image_bytes(data):
-                log.warning("Image validation failed.")
                 return None
-
-            log.info(
-                "Image downloaded: %s bytes",
-                len(data),
-            )
 
             return data
 
@@ -896,7 +828,7 @@ async def download_image(session, image_url):
 
 
 # ============================================================
-# KHABAR FORI WATERMARK
+# WATERMARK
 # ============================================================
 
 WATERMARK_PATH = Path(
@@ -909,21 +841,14 @@ def apply_watermark(image_bytes):
         return None
 
     if not WATERMARK_PATH.exists():
-        log.warning(
-            "Watermark file not found; using original image."
-        )
         return image_bytes
 
     try:
-        with Image.open(
-            BytesIO(image_bytes)
-        ) as original:
-            base = original.convert("RGBA")
+        with Image.open(BytesIO(image_bytes)) as source:
+            base = source.convert("RGBA")
 
-        with Image.open(
-            WATERMARK_PATH
-        ) as logo_source:
-            logo = logo_source.convert("RGBA")
+        with Image.open(WATERMARK_PATH) as source_logo:
+            logo = source_logo.convert("RGBA")
 
         size = min(logo.size)
 
@@ -937,24 +862,16 @@ def apply_watermark(image_bytes):
             top + size,
         ))
 
-        mask = Image.new(
-            "L",
-            (size, size),
-            0,
-        )
-
-        draw = ImageDraw.Draw(mask)
-
-        draw.ellipse(
+        mask = Image.new("L", logo.size, 0)
+        ImageDraw.Draw(mask).ellipse(
             (0, 0, size - 1, size - 1),
             fill=255,
         )
-
         logo.putalpha(mask)
 
         logo_size = max(
             60,
-            int(base.width * 0.18),
+            int(base.width * 0.16),
         )
 
         logo = logo.resize(
@@ -967,12 +884,12 @@ def apply_watermark(image_bytes):
             int(base.width * 0.025),
         )
 
-        x = base.width - logo_size - margin
-        y = base.height - logo_size - margin
-
         base.alpha_composite(
             logo,
-            (x, y),
+            (
+                base.width - logo_size - margin,
+                base.height - logo_size - margin,
+            ),
         )
 
         output = BytesIO()
@@ -980,20 +897,14 @@ def apply_watermark(image_bytes):
         base.convert("RGB").save(
             output,
             format="JPEG",
-            quality=94,
+            quality=93,
             optimize=True,
         )
 
-        log.info("Watermark applied.")
-
         return output.getvalue()
 
-    except Exception as error:
-        log.exception(
-            "Watermark error: %s",
-            error,
-        )
-
+    except Exception:
+        log.exception("Watermark processing failed.")
         return image_bytes
 
 
@@ -1008,15 +919,10 @@ async def download_direct_video(session, video_url):
     try:
         async with session.get(
             video_url,
-            timeout=HTTP_TIMEOUT,
             allow_redirects=True,
         ) as response:
 
             if response.status != 200:
-                log.warning(
-                    "Video HTTP status: %s",
-                    response.status,
-                )
                 return None
 
             content_type = response.headers.get(
@@ -1024,55 +930,25 @@ async def download_direct_video(session, video_url):
                 "",
             ).lower()
 
-            content_length = response.headers.get(
-                "Content-Length"
-            )
-
-            if content_length:
-                try:
-                    if int(content_length) > MAX_VIDEO_SIZE:
-                        log.warning(
-                            "Video exceeds size limit."
-                        )
-                        return None
-                except ValueError:
-                    pass
-
             if (
                 "mpegurl" in content_type
                 or "application/vnd.apple.mpegurl" in content_type
             ):
-                log.info("HLS playlist detected.")
                 return None
 
             if not (
                 content_type.startswith("video/")
                 or content_type == "application/octet-stream"
             ):
-                log.warning(
-                    "URL is not a direct video: %s",
-                    content_type,
-                )
                 return None
 
             data = await response.read()
 
             if len(data) > MAX_VIDEO_SIZE:
-                log.warning(
-                    "Video exceeded size limit."
-                )
                 return None
 
             if not valid_video_bytes(data):
-                log.warning(
-                    "Downloaded file is not a valid video."
-                )
                 return None
-
-            log.info(
-                "Direct video downloaded: %s bytes",
-                len(data),
-            )
 
             return data
 
@@ -1090,56 +966,33 @@ async def download_direct_video(session, video_url):
 # ============================================================
 
 async def extract_video(video_url, article_url):
-    extraction_url = video_url or article_url
+    target = video_url or article_url
 
-    if not extraction_url:
+    if not target:
         return None
 
     try:
-        log.info("Starting video extraction.")
-
         data = await asyncio.wait_for(
             asyncio.to_thread(
                 download_video_from_page,
-                extraction_url,
+                target,
                 MAX_VIDEO_SIZE,
             ),
             timeout=110,
         )
 
-        if not data:
-            log.warning(
-                "Video extractor returned no file."
-            )
-            return None
-
-        if len(data) > MAX_VIDEO_SIZE:
-            log.warning(
-                "Extracted video is too large."
-            )
-            return None
-
-        if not valid_video_bytes(data):
-            log.warning(
-                "Extracted video failed validation."
-            )
-            return None
-
-        log.info(
-            "Video extraction successful: %s bytes",
-            len(data),
-        )
-
-        return data
+        if (
+            data
+            and len(data) <= MAX_VIDEO_SIZE
+            and valid_video_bytes(data)
+        ):
+            return data
 
     except asyncio.TimeoutError:
         log.warning("Video extraction timed out.")
 
-    except Exception as error:
-        log.exception(
-            "Video extraction error: %s",
-            error,
-        )
+    except Exception:
+        log.exception("Video extraction failed.")
 
     return None
 
@@ -1160,18 +1013,13 @@ async def telegram_request(
         f"{BOT_TOKEN}/{method}"
     )
 
-    max_retries = 5
-
-    for attempt in range(max_retries):
+    for attempt in range(5):
         try:
             if image is not None or video is not None:
                 form = aiohttp.FormData()
 
                 for key, value in (data or {}).items():
-                    form.add_field(
-                        key,
-                        str(value),
-                    )
+                    form.add_field(key, str(value))
 
                 if video is not None:
                     form.add_field(
@@ -1188,18 +1036,17 @@ async def telegram_request(
                         content_type="image/jpeg",
                     )
 
-                request_timeout = aiohttp.ClientTimeout(
-                    total=90,
+                timeout = aiohttp.ClientTimeout(
+                    total=100,
                     connect=20,
-                    sock_read=60,
+                    sock_read=70,
                 )
 
                 async with session.post(
                     url,
                     data=form,
-                    timeout=request_timeout,
+                    timeout=timeout,
                 ) as response:
-
                     result = await response.json(
                         content_type=None
                     )
@@ -1208,24 +1055,14 @@ async def telegram_request(
                 async with session.post(
                     url,
                     json=data or {},
-                    timeout=HTTP_TIMEOUT,
                 ) as response:
-
                     result = await response.json(
                         content_type=None
                     )
 
             if response.status >= 500:
-                log.warning(
-                    "Telegram server error %s on %s",
-                    response.status,
-                    method,
-                )
-
-                if attempt < max_retries - 1:
-                    await asyncio.sleep(
-                        2 ** (attempt + 1)
-                    )
+                if attempt < 4:
+                    await asyncio.sleep(2 ** (attempt + 1))
                     continue
 
                 raise RuntimeError(
@@ -1246,16 +1083,13 @@ async def telegram_request(
         ) as error:
 
             log.warning(
-                "Telegram connection attempt %s/%s failed: %s",
+                "Telegram attempt %s/5 failed: %s",
                 attempt + 1,
-                max_retries,
                 error,
             )
 
-            if attempt < max_retries - 1:
-                await asyncio.sleep(
-                    2 ** (attempt + 1)
-                )
+            if attempt < 4:
+                await asyncio.sleep(2 ** (attempt + 1))
             else:
                 raise
 
@@ -1275,13 +1109,90 @@ async def telegram_api(session, method, data=None):
 
 
 # ============================================================
+# NEWS CATEGORY
+# ============================================================
+
+def get_category(title, source=""):
+    text = f"{title} {source}".lower()
+
+    categories = [
+        (
+            "خاورمیانه",
+            r"iran|iranian|israel|palestine|gaza|"
+            r"lebanon|syria|iraq|yemen|middle east|"
+            r"ایران|اسرائیل|فلسطین|غزه|لبنان|سوریه|عراق|یمن",
+        ),
+        (
+            "سیاست آمریکا",
+            r"white house|trump|congress|senate|"
+            r"election|president|washington|"
+            r"کاخ سفید|ترامپ|کنگره|سنا|انتخابات",
+        ),
+        (
+            "اقتصاد",
+            r"economy|market|stock|inflation|dollar|"
+            r"oil|اقتصاد|بازار|بورس|تورم|دلار|نفت",
+        ),
+        (
+            "فناوری",
+            r"technology|artificial intelligence|"
+            r"software|فناوری|هوش مصنوعی|اینترنت",
+        ),
+        (
+            "ورزش",
+            r"football|soccer|basketball|tennis|"
+            r"فوتبال|بسکتبال|تنیس|ورزش",
+        ),
+    ]
+
+    for category, pattern in categories:
+        if re.search(pattern, text, re.I):
+            return category
+
+    return "بین‌الملل"
+
+
+# ============================================================
+# CUSTOM NEWS FORMAT
+# ============================================================
+
+def format_news_message(title, summary, source):
+    title = clean_text(title)
+    summary = clean_text(summary)
+
+    category = get_category(
+        title,
+        source,
+    )
+
+    message = (
+        "🔴 **خبر فوری**\n\n"
+        f"**{title}**"
+    )
+
+    if summary and summary.lower() != title.lower():
+        message += (
+            "\n\n"
+            "📌 **جزئیات خبر:**\n"
+            f"{summary}"
+        )
+
+    message += (
+        f"\n\n🌍 حوزه خبر: {category}"
+        f"{FOOTER}"
+    )
+
+    return message
+
+
+# ============================================================
 # SEND TEXT
 # ============================================================
 
 async def send_text(session, message):
     chunks = [
-        message[i:i + 4000]
-        for i in range(0, len(message), 4000)
+        message[i:i + 3900]
+        for i in range(0, len(message), 3900)
     ]
 
     for chunk in chunks:
@@ -1291,6 +1202,7 @@ async def send_text(session, message):
             {
                 "chat_id": CHANNEL,
                 "text": chunk,
+                "parse_mode": "Markdown",
                 "link_preview_options": {
                     "is_disabled": True,
                 },
@@ -1317,13 +1229,8 @@ async def publish_news(
         feed_name,
     )
 
-    if (
-        not title
-        or not has_persian_text(title)
-    ):
-        log.warning(
-            "News rejected: translation failed."
-        )
+    if not title or not has_persian_text(title):
+        log.warning("News rejected: title translation failed.")
         return False
 
     summary = await translate_to_persian(
@@ -1332,107 +1239,60 @@ async def publish_news(
         feed_name,
     )
 
-    title = remove_source_names(
+    message = format_news_message(
         title,
-        feed_name,
-    )
-
-    summary = remove_source_names(
         summary,
         feed_name,
     )
 
-    if not title:
-        return False
-
-    message = title
-
-    if (
-        summary
-        and summary.lower() != title.lower()
-    ):
-        message += "\n\n" + summary
-
-    message = remove_source_names(
-        message,
-        feed_name,
-    )
-
-    if not has_persian_text(message):
-        return False
-
-    message += FOOTER
-
-    # STEP 1: DIRECT VIDEO
+    # VIDEO FIRST
 
     video_bytes = None
 
     if video_url:
-        log.info(
-            "Trying direct video download."
-        )
-
         video_bytes = await download_direct_video(
             session,
             video_url,
         )
 
-    # STEP 2: VIDEO EXTRACTION
-
     if not video_bytes:
-        log.info(
-            "Trying video extraction."
-        )
-
         video_bytes = await extract_video(
             video_url,
             article_url,
         )
 
-    # STEP 3: SEND VIDEO
-
     if video_bytes:
         try:
-            if len(message) <= 1024:
-                await telegram_request(
-                    session,
-                    "sendVideo",
-                    {
-                        "chat_id": CHANNEL,
-                        "caption": message,
-                        "supports_streaming": "true",
-                    },
-                    video=video_bytes,
-                )
-            else:
-                await telegram_request(
-                    session,
-                    "sendVideo",
-                    {
-                        "chat_id": CHANNEL,
-                        "supports_streaming": "true",
-                    },
-                    video=video_bytes,
-                )
+            caption = message
 
+            if len(caption) > 1024:
+                caption = title + FOOTER
+
+            await telegram_request(
+                session,
+                "sendVideo",
+                {
+                    "chat_id": CHANNEL,
+                    "caption": caption,
+                    "parse_mode": "Markdown",
+                    "supports_streaming": "true",
+                },
+                video=video_bytes,
+            )
+
+            if len(message) > 1024:
                 await send_text(
                     session,
                     message,
                 )
 
-            log.info(
-                "SUCCESS: VIDEO PUBLISHED."
-            )
-
+            log.info("Video news published.")
             return True
 
-        except Exception as error:
-            log.exception(
-                "Telegram video publishing failed: %s",
-                error,
-            )
+        except Exception:
+            log.exception("Video publishing failed.")
 
-    # STEP 4: DOWNLOAD IMAGE
+    # IMAGE SECOND
 
     image_bytes = await download_image(
         session,
@@ -1444,58 +1304,43 @@ async def publish_news(
             image_bytes
         )
 
-    # STEP 5: SEND IMAGE
-
-    if image_bytes:
         try:
-            if len(message) <= 1024:
-                await telegram_request(
-                    session,
-                    "sendPhoto",
-                    {
-                        "chat_id": CHANNEL,
-                        "caption": message,
-                    },
-                    image=image_bytes,
-                )
-            else:
-                await telegram_request(
-                    session,
-                    "sendPhoto",
-                    {
-                        "chat_id": CHANNEL,
-                    },
-                    image=image_bytes,
-                )
+            caption = message
 
+            if len(caption) > 1024:
+                caption = title + FOOTER
+
+            await telegram_request(
+                session,
+                "sendPhoto",
+                {
+                    "chat_id": CHANNEL,
+                    "caption": caption,
+                    "parse_mode": "Markdown",
+                },
+                image=image_bytes,
+            )
+
+            if len(message) > 1024:
                 await send_text(
                     session,
                     message,
                 )
 
-            log.info(
-                "SUCCESS: IMAGE PUBLISHED."
-            )
-
+            log.info("Image news published.")
             return True
 
-        except Exception as error:
-            log.exception(
-                "Telegram photo publishing failed: %s",
-                error,
-            )
+        except Exception:
+            log.exception("Image publishing failed.")
 
-    # STEP 6: TEXT FALLBACK
-
-    log.info(
-        "Publishing text-only news."
-    )
+    # TEXT FALLBACK
 
     await send_text(
         session,
         message,
     )
 
+    log.info("Text-only news published.")
     return True
 
 
@@ -1503,70 +1348,38 @@ async def publish_news(
 # END OF PART 2
 # ============================================================
 # ============================================================
+# GLOBAL PUBLISH LIMIT
+# ============================================================
+
+MAX_TOTAL_PUBLISH_PER_RUN = 8
+MAX_TELEGRAM_POSTS_PER_CHANNEL = 3
+
+published_this_run = 0
+
+
+# ============================================================
 # GOOGLE NEWS FILTERS
 # ============================================================
 
 GOOGLE_FILTERS = {
-    "گوگل نیوز ایران": re.compile(
-        r"ایران|تهران|استان|مجلس|دولت|وزارت|رئیس.?جمهور|سپاه|"
-        r"ارتش|تحریم|برجام|نفت|خلیج فارس|مشهد|اصفهان|شیراز",
-        re.I,
-    ),
-
-    "گوگل نیوز اقتصاد": re.compile(
-        r"اقتصاد|بازار|ارز|دلار|یورو|طلا|سکه|بورس|بانک|تورم|"
-        r"نفت|تجارت|صادرات|واردات|قیمت|سهام|سرمایه|"
-        r"financial|economy|market",
-        re.I,
-    ),
-
-    "گوگل نیوز ورزش": re.compile(
-        r"ورزش|فوتبال|والیبال|بسکتبال|تنیس|کشتی|المپیک|لیگ|"
-        r"النصر|رونالدو|مسی|نیمار|رئال|بارسلونا|منچستر|"
-        r"پرسپولیس|استقلال|champions|football|soccer|"
-        r"basketball|tennis|nba|ronaldo|messi",
-        re.I,
-    ),
-
-    "گوگل نیوز فناوری": re.compile(
-        r"فناوری|تکنولوژی|هوش مصنوعی|اینترنت|موبایل|گوشی|"
-        r"اپلیکیشن|نرم.?افزار|سخت.?افزار|ربات|فضا|ماهواره|"
-        r"امنیت سایبری|technology|artificial intelligence|"
-        r"software|smartphone|cyber",
-        re.I,
-    ),
-
-    "گوگل نیوز جهان": re.compile(
-        r"جهان|بین.?الملل|آمریکا|روسیه|چین|اروپا|اسرائیل|"
-        r"فلسطین|اوکراین|سازمان ملل|خاورمیانه|"
-        r"world|international|global",
-        re.I,
-    ),
-
     "Google News Middle East": re.compile(
-        r"middle east|israel|palestine|gaza|lebanon|syria|"
-        r"iraq|yemen|iran|خاورمیانه|اسرائیل|فلسطین|غزه|"
-        r"لبنان|سوریه|عراق|یمن|ایران",
+        r"middle east|israel|palestine|gaza|lebanon|"
+        r"syria|iraq|yemen|iran",
+        re.I,
+    ),
+
+    "Google News Iran": re.compile(
+        r"iran|iranian|tehran",
         re.I,
     ),
 
     "Google News Israel Palestine": re.compile(
-        r"israel|israeli|palestine|palestinian|gaza|"
-        r"west bank|اسرائیل|فلسطین|فلسطینی|غزه|کرانه باختری",
-        re.I,
-    ),
-
-    "Google News Iran Region": re.compile(
-        r"iran|iranian|israel|lebanon|syria|iraq|yemen|"
-        r"ایران|ایرانی|اسرائیل|لبنان|سوریه|عراق|یمن",
+        r"israel|israeli|palestine|palestinian|"
+        r"gaza|west bank",
         re.I,
     ),
 }
 
-
-# ============================================================
-# RELEVANCE CHECK
-# ============================================================
 
 def is_relevant_entry(title, feed):
     pattern = GOOGLE_FILTERS.get(
@@ -1576,21 +1389,276 @@ def is_relevant_entry(title, feed):
     if pattern is None:
         return True
 
-    main_title = re.split(
-        r"\s[-–—|]\s",
-        title,
+    return bool(pattern.search(title))
+
+
+# ============================================================
+# SPLIT NEWS TITLE AND SUMMARY
+# ============================================================
+
+def split_news_text(text):
+    text = clean_text(text)
+
+    if not text:
+        return "", ""
+
+    parts = re.split(
+        r"(?<=[.!؟])\s+",
+        text,
         maxsplit=1,
-    )[0]
-
-    if pattern.search(main_title):
-        return True
-
-    log.info(
-        "Google News item filtered: %s",
-        title[:100],
     )
 
-    return False
+    if len(parts) == 2 and len(parts[0]) >= 20:
+        title = parts[0]
+        summary = parts[1]
+    else:
+        title = text[:160].strip()
+        summary = text[160:].strip()
+
+    if len(title) < 12:
+        title = text[:160].strip()
+        summary = text[160:].strip()
+
+    return title, summary
+
+
+# ============================================================
+# PUBLIC TELEGRAM CHANNEL SCRAPER
+# ============================================================
+
+def extract_telegram_messages(page_html, channel):
+    messages = []
+
+    marker = 'class="tgme_widget_message_wrap'
+
+    chunks = page_html.split(marker)
+
+    for chunk in chunks[1:]:
+
+        post_match = re.search(
+            r'data-post=["\']([^"\']+)["\']',
+            chunk,
+            re.I,
+        )
+
+        if not post_match:
+            continue
+
+        post_id = post_match.group(1)
+
+        text_match = re.search(
+            r'<div class="tgme_widget_message_text[^"]*"[^>]*>'
+            r'(.*?)</div>',
+            chunk,
+            re.I | re.S,
+        )
+
+        if not text_match:
+            continue
+
+        raw_text = text_match.group(1)
+
+        text = clean_text(raw_text)
+
+        if not text or len(text) < 20:
+            continue
+
+        # IMAGE
+
+        image_url = None
+
+        image_match = re.search(
+            r'background-image:\s*url\([\'"]?([^\'")]+)',
+            chunk,
+            re.I,
+        )
+
+        if image_match:
+            image_url = image_match.group(1)
+
+        if not image_url:
+            image_match = re.search(
+                r'<img[^>]+src=["\']([^"\']+)["\']',
+                chunk,
+                re.I,
+            )
+
+            if image_match:
+                image_url = image_match.group(1)
+
+        # VIDEO
+
+        video_url = None
+
+        video_match = re.search(
+            r'<source[^>]+src=["\']([^"\']+)["\']',
+            chunk,
+            re.I,
+        )
+
+        if video_match:
+            video_url = video_match.group(1)
+
+        if not video_url:
+            video_match = re.search(
+                r'<video[^>]+src=["\']([^"\']+)["\']',
+                chunk,
+                re.I,
+            )
+
+            if video_match:
+                video_url = video_match.group(1)
+
+        # ORIGINAL POST LINK
+
+        article_url = (
+            f"https://t.me/{channel}/{post_id.split('/')[-1]}"
+        )
+
+        title, summary = split_news_text(text)
+
+        messages.append({
+            "title": title,
+            "summary": summary,
+            "image_url": image_url,
+            "video_url": video_url,
+            "article_url": article_url,
+            "post_id": post_id,
+        })
+
+    return messages
+
+
+async def read_public_telegram_channel(
+    session,
+    channel,
+):
+    global published_this_run
+
+    feed_name = f"Telegram: {channel}"
+
+    page_url = (
+        f"https://t.me/s/{channel}"
+    )
+
+    log.info(
+        "Checking public Telegram channel: %s",
+        channel,
+    )
+
+    try:
+        async with session.get(
+            page_url,
+            allow_redirects=True,
+            timeout=HTTP_TIMEOUT,
+        ) as response:
+
+            if response.status != 200:
+                log.warning(
+                    "Telegram public page unavailable: %s",
+                    response.status,
+                )
+                return
+
+            page_html = await response.text()
+
+        messages = extract_telegram_messages(
+            page_html,
+            channel,
+        )
+
+        if not messages:
+            log.warning(
+                "No readable public posts found: %s",
+                channel,
+            )
+            return
+
+        first_run = not feed_is_initialized(
+            feed_name
+        )
+
+        if first_run:
+            messages_to_process = messages[
+                :INITIAL_PUBLISH_LIMIT
+            ]
+        else:
+            messages_to_process = messages
+
+        attempted = 0
+        published = 0
+
+        for item in messages_to_process:
+
+            if published_this_run >= MAX_TOTAL_PUBLISH_PER_RUN:
+                break
+
+            if attempted >= MAX_TELEGRAM_POSTS_PER_CHANNEL:
+                break
+
+            title = clean_title(
+                item["title"]
+            )
+
+            if not title:
+                continue
+
+            fingerprint = make_fingerprint(
+                title
+            )
+
+            if is_published(fingerprint):
+                continue
+
+            attempted += 1
+
+            try:
+                success = await publish_news(
+                    session=session,
+                    title=title,
+                    summary=item["summary"],
+                    image_url=item["image_url"],
+                    video_url=item["video_url"],
+                    feed_name=feed_name,
+                    article_url=item["article_url"],
+                )
+
+                if success:
+                    save_published(
+                        fingerprint,
+                        title,
+                        feed_name,
+                    )
+
+                    published += 1
+                    published_this_run += 1
+
+                    log.info(
+                        "Public Telegram post published: %s",
+                        item["post_id"],
+                    )
+
+            except Exception:
+                log.exception(
+                    "Telegram channel post publishing failed."
+                )
+
+            await asyncio.sleep(2)
+
+        if first_run:
+            mark_feed_initialized(feed_name)
+
+        log.info(
+            "Telegram channel finished: %s | Published: %s",
+            channel,
+            published,
+        )
+
+    except Exception:
+        log.exception(
+            "Public Telegram channel error: %s",
+            channel,
+        )
 
 
 # ============================================================
@@ -1598,6 +1666,8 @@ def is_relevant_entry(title, feed):
 # ============================================================
 
 async def read_feed(session, feed):
+    global published_this_run
+
     feed_name = feed.get(
         "name",
         "Unknown Feed",
@@ -1606,31 +1676,29 @@ async def read_feed(session, feed):
     feed_url = feed.get("url", "")
 
     log.info(
-        "Checking feed: %s",
+        "Checking RSS: %s",
         feed_name,
     )
 
     published_count = 0
     failed_count = 0
-    duplicate_count = 0
     attempted_count = 0
 
     try:
         async with session.get(
             feed_url,
-            timeout=HTTP_TIMEOUT,
             allow_redirects=True,
+            timeout=HTTP_TIMEOUT,
         ) as response:
 
             response.raise_for_status()
-
             raw_data = await response.read()
 
         parsed = feedparser.parse(raw_data)
 
         if not parsed.entries:
             log.warning(
-                "No entries found in feed: %s",
+                "No RSS entries: %s",
                 feed_name,
             )
             return
@@ -1644,20 +1712,13 @@ async def read_feed(session, feed):
         )
 
         if first_run:
-            log.info(
-                "First initialization of feed: %s",
-                feed_name,
-            )
-
             entries_to_process = entries[
                 :INITIAL_PUBLISH_LIMIT
             ]
 
-            older_entries = entries[
+            for old_entry in entries[
                 INITIAL_PUBLISH_LIMIT:
-            ]
-
-            for old_entry in older_entries:
+            ]:
                 old_title = clean_title(
                     old_entry.get("title", "")
                 )
@@ -1668,20 +1729,15 @@ async def read_feed(session, feed):
                         old_title,
                         feed_name,
                     )
-
         else:
             entries_to_process = entries
 
         for entry in entries_to_process:
 
-            if (
-                attempted_count
-                >= MAX_NEW_ATTEMPTS_PER_FEED
-            ):
-                log.info(
-                    "Feed attempt limit reached: %s",
-                    feed_name,
-                )
+            if published_this_run >= MAX_TOTAL_PUBLISH_PER_RUN:
+                break
+
+            if attempted_count >= MAX_NEW_ATTEMPTS_PER_FEED:
                 break
 
             title = clean_title(
@@ -1699,7 +1755,6 @@ async def read_feed(session, feed):
             )
 
             if is_published(fingerprint):
-                duplicate_count += 1
                 continue
 
             attempted_count += 1
@@ -1728,10 +1783,10 @@ async def read_feed(session, feed):
                     session=session,
                     title=title,
                     summary=summary,
-                    article_url=article_url,
                     image_url=image_url,
                     video_url=video_url,
                     feed_name=feed_name,
+                    article_url=article_url,
                 )
 
                 if success:
@@ -1742,60 +1797,51 @@ async def read_feed(session, feed):
                     )
 
                     published_count += 1
+                    published_this_run += 1
 
                     log.info(
-                        "Published: %s",
+                        "RSS news published: %s",
                         title[:100],
                     )
 
                 else:
                     failed_count += 1
 
-                    log.warning(
-                        "Publishing failed: %s",
-                        title[:100],
-                    )
-
             except Exception:
                 failed_count += 1
 
                 log.exception(
-                    "Error publishing article: %s",
+                    "RSS publishing error: %s",
                     title[:100],
                 )
 
             await asyncio.sleep(2)
 
         if first_run:
-            mark_feed_initialized(
-                feed_name
-            )
+            mark_feed_initialized(feed_name)
 
         log.info(
-            "Feed completed: %s | Published: %s | "
-            "Failed: %s | Duplicates: %s | Attempted: %s",
+            "RSS finished: %s | Published: %s | Failed: %s",
             feed_name,
             published_count,
             failed_count,
-            duplicate_count,
-            attempted_count,
         )
 
     except asyncio.TimeoutError:
         log.warning(
-            "Feed timeout: %s",
+            "RSS timeout: %s",
             feed_name,
         )
 
     except aiohttp.ClientError:
         log.exception(
-            "Network error in feed: %s",
+            "RSS network error: %s",
             feed_name,
         )
 
     except Exception:
         log.exception(
-            "Unexpected feed error: %s",
+            "RSS processing error: %s",
             feed_name,
         )
 
@@ -1805,29 +1851,22 @@ async def read_feed(session, feed):
 # ============================================================
 
 async def main():
+    global published_this_run
+
+    published_this_run = 0
 
     if not BOT_TOKEN:
         raise RuntimeError(
             "BOT_TOKEN is missing. "
-            "Configure it in GitHub Actions Secrets."
+            "Set it in GitHub Actions Secrets."
         )
-
-    headers = {
-        "User-Agent": "KhabarForiNewsBot/5.0",
-        "Accept": (
-            "application/rss+xml, "
-            "application/xml, "
-            "text/xml, "
-            "*/*"
-        ),
-    }
 
     async with aiohttp.ClientSession(
         timeout=HTTP_TIMEOUT,
-        headers=headers,
+        headers=HEADERS,
     ) as session:
 
-        # VERIFY TELEGRAM BOT
+        # VERIFY BOT
 
         me = await telegram_api(
             session,
@@ -1840,17 +1879,12 @@ async def main():
                 "Telegram bot verification failed."
             )
 
-        bot_username = me.get(
-            "username",
-            "unknown",
-        )
-
         log.info(
             "Bot connected: @%s",
-            bot_username,
+            me.get("username", "unknown"),
         )
 
-        # VERIFY DESTINATION CHANNEL
+        # VERIFY DESTINATION
 
         chat = await telegram_api(
             session,
@@ -1862,8 +1896,7 @@ async def main():
 
         if not chat:
             raise RuntimeError(
-                "Telegram channel verification failed. "
-                "Check CHANNEL and bot permissions."
+                "Destination channel verification failed."
             )
 
         log.info(
@@ -1871,21 +1904,36 @@ async def main():
             CHANNEL,
         )
 
-        # PROCESS ALL NEWS FEEDS
+        # PUBLIC TELEGRAM CHANNELS
 
-        log.info(
-            "Starting news collection from %s feeds.",
-            len(FEEDS),
-        )
+        for channel in PUBLIC_TELEGRAM_CHANNELS:
+
+            if published_this_run >= MAX_TOTAL_PUBLISH_PER_RUN:
+                break
+
+            await read_public_telegram_channel(
+                session,
+                channel,
+            )
+
+        # RSS NEWS SOURCES
 
         for feed in FEEDS:
+
+            if published_this_run >= MAX_TOTAL_PUBLISH_PER_RUN:
+                log.info(
+                    "Global publishing limit reached."
+                )
+                break
+
             await read_feed(
                 session,
                 feed,
             )
 
         log.info(
-            "All news feed checks completed."
+            "News run completed. Published this run: %s",
+            published_this_run,
         )
 
 
@@ -1899,9 +1947,7 @@ if __name__ == "__main__":
         asyncio.run(main())
 
     except KeyboardInterrupt:
-        log.info(
-            "Bot stopped by user."
-        )
+        log.info("Bot stopped.")
 
     except Exception:
         log.exception(
