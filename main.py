@@ -87,7 +87,7 @@ def is_publishing_time():
     now = datetime.now(TEHRAN_TZ)
 
     return not (
-        1 <= now.hour < 8
+        0 <= now.hour < 7
     )
 
 
