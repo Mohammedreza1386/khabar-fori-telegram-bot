@@ -1645,17 +1645,22 @@ async def publish_news(
         feed_name,
     )
 
-    if feed_name == "Telegram: Reza_Manochehri1":
-        message = (
-            "🔴 <b>تحلیل سیاسی</b>\n"
-            "<b>رضا منوچهری | تحلیلگر سیاسی:</b>\n\n"
-            + message
-        )
-    elif feed_name == "کانال ۱۴ اسرائیل":
-        message = (
-            "📰 <b>منبع: کانال ۱۴ اسرائیل</b>\n\n"
-            + message
-        )
+    is_analysis = (
+    feed_name == "Telegram: Reza_Manochehri1"
+    or "#تحلیل" in f"{title}\n{summary}"
+)
+
+if is_analysis:
+    message = (
+        "🔴 <b>تحلیل سیاسی</b>\n"
+        "<b>رضا منوچهری | تحلیلگر سیاسی:</b>\n\n"
+        + message
+    )
+elif feed_name == "کانال ۱۴ اسرائیل":
+    message = (
+        "📰 <b>منبع: کانال ۱۴ اسرائیل</b>\n\n"
+        + message
+    )
 
     # Keep Telegram's existing image treatment separate from the branded
     # Instagram/Facebook artwork. The social graphic uses a 4:5 navy/red layout.
