@@ -113,6 +113,10 @@ def google_news_feed(name, query):
 # ============================================================
 
 FEEDS = [
+        {
+        "name": "تحلیل سیاسی رضا منوچهری از ایکس",
+        "url": "https://rsshub.app/twitter/user/REZAMANOCHEHRI1",
+    },
     # Persian sources
 
     {
